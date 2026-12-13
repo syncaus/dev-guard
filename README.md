@@ -14,6 +14,14 @@
 | checkout-dir | 对目录做 `git checkout` / `git restore`（`.`、以 `/` 结尾的路径） |
 | rerun-full | `gh run rerun` 不带 `--failed` / `--job`（整轮重跑浪费 CI 额度） |
 | bare-python | Windows 上 `python` 是应用商店占位程序时，Git Bash 里裸用 `python` |
+| exit-after-pipe | `cmd \| tail; echo $?`（拿到的是 tail 的退出码）；用 `${PIPESTATUS[0]}` 或 pipefail 放行 |
+| ps-text-write / ps-text-write-bash | 用 `Set-Content` / `Add-Content` / `Out-File` 写文件（中文 UTF-8 文件会被写坏） |
+| psql-c-cjk | Windows 上 `psql -c` 带中文（写进库的是 `?`） |
+| heredoc-backslash | Windows Git Bash 里 heredoc 内容含 `\\` 或 `\n`（会被改写） |
+| heredoc-too-long | Windows 上超过约 8KB 的 heredoc（命令行被截断） |
+| remote-pgrep-f | 经 ssh 在远端 `pgrep -f` / `pkill -f`（匹配到 ssh 自己的命令行） |
+| docker-exec-no-i | `docker exec` 不带 `-i` 却喂 heredoc / 管道（输入被静默吞掉） |
+| git-archive-crlf | Windows 上 `git archive` 不关 `core.autocrlf`（脚本带 CRLF 到 Linux 跑不了） |
 
 拒绝信息形如 `dev-guard [add-all]：…`，按 id 在规则表里查出处。
 

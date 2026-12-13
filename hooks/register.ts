@@ -10,6 +10,7 @@ export const register: Register = on => {
     try {
       const { platform } = await $.session.info()
       if (platform === 'windows') {
+        conditions.add('windows')
         const r = await $.process.run(['where', 'python'], { timeoutMs: 5000 })
         const first = r.stdout.split(/\r?\n/)[0] ?? ''
         if (r.exitCode === 0 && /\\WindowsApps\\/i.test(first)) conditions.add('python-is-store-stub')
