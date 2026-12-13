@@ -91,6 +91,65 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   ['git-archive-crlf', 'Bash', 'git archive --format=tar.gz -o out.tar.gz HEAD', WIN],
   [null, 'Bash', 'git -c core.autocrlf=false -c core.eol=lf archive --format=tar.gz -o out.tar.gz HEAD', WIN],
   [null, 'Bash', 'git archive --format=tar.gz -o out.tar.gz HEAD', NONE],
+  // rebase-then-push
+  ['rebase-then-push', 'Bash', 'git pull --rebase --autostash origin main; git push origin HEAD:main'],
+  ['rebase-then-push', 'Bash', 'git rebase origin/main; git push -f origin fix-1'],
+  [null, 'Bash', 'git pull -q --rebase origin main && git push -q origin HEAD:main'],
+  [null, 'Bash', 'if git pull -q --rebase origin main; then git push origin HEAD:main; else echo REBASE_FAILED; fi'],
+  // if-cond-pipe
+  ['if-cond-pipe', 'Bash', 'if git pull --rebase origin main 2>&1 | tail -1; then git push origin HEAD:main; fi'],
+  ['if-cond-pipe', 'Bash', 'while git fetch origin | grep -q x; do sleep 5; done'],
+  [null, 'Bash', 'if git pull -q --rebase origin main; then git push origin HEAD:main; fi'],
+  [null, 'Bash', 'if git diff --quiet || false; then echo clean; fi'],
+  [null, 'Bash', 'if echo "$out" | grep -q ok; then echo yes; fi'],
+  // push-then-continue
+  ['push-then-continue', 'Bash', 'git push -q origin HEAD:main; git push aliyun HEAD:main'],
+  ['push-then-continue', 'Bash', 'git push origin HEAD:main; python scripts/claim.py done task-1'],
+  ['push-then-continue', 'Bash', 'git push origin HEAD:main; git worktree remove ../repo-r1; git branch -d r1'],
+  [null, 'Bash', 'git push -q origin HEAD:main; echo "push exit $?"; git log -1 --oneline'],
+  [null, 'Bash', 'git push origin HEAD:main && python scripts/claim.py done task-1'],
+  [null, 'Bash', 'if git push origin HEAD:main; then python scripts/claim.py done task-1; fi'],
+  // reset-hard-undo
+  ['reset-hard-undo', 'Bash', 'git reset --hard HEAD~1'],
+  ['reset-hard-undo', 'PowerShell', 'git reset HEAD^ --hard'],
+  [null, 'Bash', 'git reset --soft HEAD~1'],
+  [null, 'Bash', 'git reset --hard origin/main'],
+  // closing-keyword-negated
+  ['closing-keyword-negated', 'Bash', 'git commit -m "临时绕过（Fixes #676 待改回后关闭，本提交不关）"'],
+  ['closing-keyword-negated', 'Bash', 'git commit -m "workaround, closes #12 later, do not close yet"'],
+  [null, 'Bash', 'git commit -m "修复导出（Fixes #676）"'],
+  [null, 'Bash', 'git commit -m "临时绕过，不关单（见 #676）"'],
+  // remote-compose-up
+  ['remote-compose-up', 'Bash', `ssh -i key root@host "cd /opt/app && docker compose up -d grafana backup"`],
+  ['remote-compose-up', 'Bash', `ssh root@host 'docker compose up -d --remove-orphans'`],
+  [null, 'Bash', `ssh root@host 'cd /opt/app && docker compose up -d --no-deps grafana'`],
+  [null, 'Bash', `ssh root@host 'docker compose up -d --dry-run grafana'`],
+  [null, 'Bash', 'docker compose up -d'],
+  [null, 'Bash', `ssh root@host 'docker compose ps'`],
+  // dq-backtick
+  ['dq-backtick', 'Bash', 'node -e "const s = `x`; console.log(s)"'],
+  ['dq-backtick', 'Bash', 'backend/venv/Scripts/python.exe -c "print(\'`a`\')"'],
+  ['dq-backtick', 'Bash', 'git commit -q -m "docs: 订正 `foo.ts::bar`"'],
+  [null, 'Bash', "node -e 'const s = `x`; console.log(s)'"],
+  [null, 'Bash', 'node -e "console.log(\\`x\\`)"'],
+  [null, 'Bash', 'node -e "console.log(1)" && echo `date`'],
+  // quotepath-pipe
+  ['quotepath-pipe', 'Bash', 'git diff --name-only base..HEAD | while read f; do grep -q "$f" docs/m.md && echo "$f"; done'],
+  ['quotepath-pipe', 'Bash', 'git grep -l TODO | xargs wc -l'],
+  [null, 'Bash', 'git -c core.quotepath=false diff --name-only base..HEAD | while read f; do echo "$f"; done'],
+  [null, 'Bash', 'git diff --name-only base..HEAD | head -20'],
+  [null, 'Bash', 'git ls-files -z | xargs -0 wc -l'],
+  // msys-ref-path（只在 Windows）
+  ['msys-ref-path', 'Bash', 'git show origin/main:.relay/sets/a.json | node x.mjs', WIN],
+  [null, 'Bash', 'MSYS_NO_PATHCONV=1 git show origin/main:.relay/sets/a.json', WIN],
+  [null, 'Bash', 'export MSYS_NO_PATHCONV=1; git show origin/main:docs/a.md', WIN],
+  [null, 'Bash', 'git show HEAD:docs/a.md', WIN],
+  [null, 'Bash', 'git show origin/main:.relay/sets/a.json', NONE],
+  // py-stdin-cjk（只在 Windows）
+  ['py-stdin-cjk', 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\ns = open('a.md', encoding='utf-8').read()\nprint('锚点' in s)\nEOF", WIN],
+  [null, 'Bash', "PYTHONUTF8=1 backend/venv/Scripts/python.exe - <<'EOF'\nprint('锚点')\nEOF", WIN],
+  [null, 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\nprint('anchor')\nEOF", WIN],
+  [null, 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\nprint('锚点')\nEOF", NONE],
 ]
 
 test('规则表：该拦的拦、不该拦的放', () => {

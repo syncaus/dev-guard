@@ -22,6 +22,16 @@
 | remote-pgrep-f | 经 ssh 在远端 `pgrep -f` / `pkill -f`（匹配到 ssh 自己的命令行） |
 | docker-exec-no-i | `docker exec` 不带 `-i` 却喂 heredoc / 管道（输入被静默吞掉） |
 | git-archive-crlf | Windows 上 `git archive` 不关 `core.autocrlf`（脚本带 CRLF 到 Linux 跑不了） |
+| rebase-then-push | 变基与推送之间用分号（变基冲突停在中途也照推） |
+| if-cond-pipe | `if` / `while` 条件里 git 命令接管道（判的是 tail 的退出码） |
+| push-then-continue | 推送后用分号接推另一个远端 / 释放认领 / 删 worktree / 删分支 |
+| reset-hard-undo | `git reset --hard HEAD~N` 撤提交（连带清掉未提交的改动） |
+| closing-keyword-negated | 提交说明写 `Fixes #N` 又写「不关」（GitHub 照样关单） |
+| remote-compose-up | 经 ssh 在服务器上 `docker compose up` 不带 `--no-deps`（沿依赖重建数据库等） |
+| dq-backtick | `node -e "…"` / `python -c "…"` / `git commit -m "…"` 的双引号里有反引号（被当命令替换） |
+| quotepath-pipe | `git diff --name-only` 等交给 `while read` / `xargs` 不关 `core.quotepath`（中文路径被转义） |
+| msys-ref-path | Windows Git Bash 里 `git show origin/main:路径` 不带 `MSYS_NO_PATHCONV=1` |
+| py-stdin-cjk | Windows 上 `python - <<EOF` 的脚本含中文（按 GBK 解码，锚点失配） |
 
 拒绝信息形如 `dev-guard [add-all]：…`，按 id 在规则表里查出处。
 
