@@ -3,6 +3,8 @@ import { check, RULES, type Condition } from './rules'
 
 const NONE = new Set<Condition>()
 const STUB = new Set<Condition>(['python-is-store-stub'])
+const WIN = new Set<Condition>(['windows'])
+const LONG = 'x'.repeat(8000)
 
 // [规则 id 或 null（放行）, 工具, 命令, 前提]
 const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>?]> = [
@@ -46,6 +48,49 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'python -c "print(1)"', NONE],
   [null, 'Bash', 'backend/venv/Scripts/python.exe -m pytest', STUB],
   [null, 'PowerShell', 'python -c "print(1)"', STUB],
+  // exit-after-pipe
+  ['exit-after-pipe', 'Bash', 'npx tsc --noEmit 2>&1 | head -20; echo "exit=$?"'],
+  ['exit-after-pipe', 'Bash', 'pytest -q | tail -5 && echo $?'],
+  [null, 'Bash', 'npx tsc --noEmit > /tmp/tsc.log 2>&1; echo "exit=$?"'],
+  [null, 'Bash', 'npx tsc --noEmit 2>&1 | head -20; echo "exit=${PIPESTATUS[0]}"'],
+  [null, 'Bash', 'set -o pipefail; pytest | tail -5; echo $?'],
+  [null, 'Bash', 'make || true; echo $?'],
+  // ps-text-write / ps-text-write-bash
+  ['ps-text-write', 'PowerShell', '(Get-Content a.md -Raw) -replace "x","y" | Set-Content a.md -Encoding utf8'],
+  ['ps-text-write', 'PowerShell', '"hi" | Out-File notes.txt'],
+  [null, 'PowerShell', 'Get-Content a.md -TotalCount 5'],
+  ['ps-text-write-bash', 'Bash', 'powershell -c "Get-Content a.md | Set-Content b.md"'],
+  [null, 'Bash', 'grep -n Set-Content docs/notes.md'],
+  // psql-c-cjk（只在 Windows）
+  ['psql-c-cjk', 'Bash', `psql -U app -d app -c "UPDATE t SET title='追踪矩阵' WHERE id=1"`, WIN],
+  [null, 'Bash', `psql -U app -d app -c "UPDATE t SET title='追踪矩阵' WHERE id=1"`, NONE],
+  [null, 'Bash', 'psql -U app -d app -c "SELECT count(*) FROM t"', WIN],
+  [null, 'Bash', 'psql -U app -d app -f fix.sql', WIN],
+  // heredoc-backslash（只在 Windows）
+  ['heredoc-backslash', 'Bash', "cat > re.ts <<'EOF'\nexport const R = /a\\\\b/\nEOF", WIN],
+  ['heredoc-backslash', 'Bash', "python - <<'EOF'\nprint('a\\nb')\nEOF", WIN],
+  [null, 'Bash', "git commit -q -F - <<'EOF'\n说明第一行\n\n说明第二行\nEOF", WIN],
+  [null, 'Bash', "cat > re.ts <<'EOF'\nexport const R = /a\\\\b/\nEOF", NONE],
+  // heredoc-too-long（只在 Windows）
+  ['heredoc-too-long', 'Bash', `cat > big.txt <<'EOF'\n${LONG}\nEOF`, WIN],
+  [null, 'Bash', `echo ${LONG}`, WIN],
+  [null, 'Bash', "cat > small.txt <<'EOF'\nhello\nEOF", WIN],
+  // remote-pgrep-f
+  ['remote-pgrep-f', 'Bash', `ssh root@host 'while pgrep -f "deploy.sh"; do sleep 5; done'`],
+  ['remote-pgrep-f', 'Bash', `ssh -i key root@host "pkill -f probe2"`],
+  [null, 'Bash', `ssh root@host 'while kill -0 4242 2>/dev/null; do sleep 20; done'`],
+  [null, 'Bash', 'pgrep -f vitest'],
+  // docker-exec-no-i
+  ['docker-exec-no-i', 'Bash', "docker exec pg psql -U app <<'SQL'\nSELECT 1;\nSQL"],
+  ['docker-exec-no-i', 'Bash', 'cat fix.sql | docker exec pg psql -U app'],
+  ['docker-exec-no-i', 'Bash', 'docker exec pg psql -U app < fix.sql'],
+  [null, 'Bash', "docker exec -i pg psql -U app <<'SQL'\nSELECT 1;\nSQL"],
+  [null, 'Bash', 'cat fix.sql | docker exec -i pg psql -U app'],
+  [null, 'Bash', 'docker exec pg psql -U app -c "SELECT 1"'],
+  // git-archive-crlf（只在 Windows）
+  ['git-archive-crlf', 'Bash', 'git archive --format=tar.gz -o out.tar.gz HEAD', WIN],
+  [null, 'Bash', 'git -c core.autocrlf=false -c core.eol=lf archive --format=tar.gz -o out.tar.gz HEAD', WIN],
+  [null, 'Bash', 'git archive --format=tar.gz -o out.tar.gz HEAD', NONE],
 ]
 
 test('规则表：该拦的拦、不该拦的放', () => {
