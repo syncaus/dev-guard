@@ -16,8 +16,8 @@
 | bare-python | Windows 上 `python` 是应用商店占位程序时，Git Bash 里裸用 `python` |
 | exit-after-pipe | `cmd \| tail; echo $?`（拿到的是 tail 的退出码）；用 `${PIPESTATUS[0]}` 或 pipefail 放行 |
 | ps-text-write / ps-text-write-bash | 用 `Set-Content` / `Add-Content` / `Out-File` 写文件（中文 UTF-8 文件会被写坏） |
-| psql-c-cjk | Windows 上 `psql -c` 带中文（写进库的是 `?`） |
-| heredoc-backslash | Windows Git Bash 里 heredoc 内容含 `\\` 或 `\n`（会被改写） |
+| psql-c-cjk | Windows 上本机 `psql -c` 带中文（写进库的是 `?`）；psql 在 `ssh "…"` 的引号参数里（远端执行）放行 |
+| heredoc-backslash | Windows Git Bash 里不带引号的 heredoc（`<<EOF`）正文含 `\\`（被压成 `\`）；`<<'EOF'` 经实测不改写，放行 |
 | heredoc-too-long | Windows 上超过约 8KB 的 heredoc（命令行被截断） |
 | remote-pgrep-f | 经 ssh 在远端 `pgrep -f` / `pkill -f`（匹配到 ssh 自己的命令行） |
 | docker-exec-no-i | `docker exec` 不带 `-i` 却喂 heredoc / 管道（输入被静默吞掉） |
@@ -32,8 +32,15 @@
 | quotepath-pipe | `git diff --name-only` 等交给 `while read` / `xargs` 不关 `core.quotepath`（中文路径被转义） |
 | msys-ref-path | Windows Git Bash 里 `git show origin/main:路径` 不带 `MSYS_NO_PATHCONV=1` |
 | py-stdin-cjk | Windows 上 `python - <<EOF` 的脚本含中文（按 GBK 解码，锚点失配） |
+| git-ssh-command-empty | `GIT_SSH_COMMAND=` 空赋值（git 报 `cannot spawn`，pull / push 不执行） |
 
 拒绝信息形如 `dev-guard [add-all]：…`，按 id 在规则表里查出处。
+
+匹配前先剥掉 heredoc 正文（`<<'EOF'` 到结束标记之间），写进文档、提交说明的字样不会误拦；规则字段 `scope: 'full'` 表示这条本来就要看正文（heredoc-backslash、heredoc-too-long、py-stdin-cjk、closing-keyword-negated），默认只看命令。
+
+## 拒绝日志
+
+每次拒绝往 `~/.dev-guard/denials.log`（Windows 为 `%USERPROFILE%\.dev-guard\denials.log`）追加一行：`时间(ISO)<TAB>规则 id<TAB>命令前 200 字`，用来复盘各规则拦了多少次。写失败不影响拦截；文件不会自动清理。
 
 ## 安装
 

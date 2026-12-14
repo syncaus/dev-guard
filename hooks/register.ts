@@ -1,5 +1,6 @@
 import type { Register } from 'claude-code'
 import { check, type Condition } from './rules'
+import { logDenial } from './denylog'
 
 export const register: Register = on => {
   // 会话开始时算好的前提（重载时 session.start 会再跑一次）
@@ -22,13 +23,17 @@ export const register: Register = on => {
   })
 
   // 规则自身出错时放行（.catch 交给 next），不挡正常工作
-  on('tool.call', { tool: 'Bash' }, ($, e, next) => {
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const rule = check('Bash', e.command, conditions)
-    return rule ? { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` } : next(e)
+    if (!rule) return next(e)
+    await logDenial($, rule.id, e.command)
+    return { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` }
   }).catch(($, e, next) => next(e))
 
-  on('tool.call', { tool: 'PowerShell' }, ($, e, next) => {
+  on('tool.call', { tool: 'PowerShell' }, async ($, e, next) => {
     const rule = check('PowerShell', e.command, conditions)
-    return rule ? { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` } : next(e)
+    if (!rule) return next(e)
+    await logDenial($, rule.id, e.command)
+    return { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` }
   }).catch(($, e, next) => next(e))
 }

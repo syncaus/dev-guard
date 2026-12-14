@@ -57,6 +57,9 @@ description: 在当前这台电脑上收集已写下的工作规则和踩过的�
 - 写明文件暂存（不用 `git add -A`），提交信息用中文，写清新增了哪些规则 id。
 - **推送和开 PR 前先问用户**；同意后推分支并 `gh pr create`，PR 正文附第 3 步的分类表。
 
+- **PR 合入后**必须更新本机安装，否则新规则不生效（0.3.0 曾合了分支却没进 main、已装仍是 0.2.0，事故期间规则没起作用）：
+  `claude plugin marketplace update dev-guard`，再 `claude plugin update dev-guard@dev-guard`，然后核对已装版本等于 `plugin.json` 的 `version`（`claude plugin list`，或看 `~/.claude/plugins/installed_plugins.json`）。
+
 ## 7. 汇报
 
 给用户：新增规则（id + 一句话 + 出处）、已覆盖未重复加的、C 类清单（建议留在 CLAUDE.md 的）、测试与反向验证结果、PR 链接。
