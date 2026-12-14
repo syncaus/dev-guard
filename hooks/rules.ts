@@ -3,7 +3,9 @@
 //   id       稳定名，拒绝信息里带出，便于在 README 里查
 //   tools    对哪个命令工具生效（Bash / PowerShell）
 //   when     可选的前提，由 register.ts 在会话开始时算好（如 'python-is-store-stub'）
-//   match    命中即拒绝的正则（作用于整条命令文本）
+//   scope    match / unless 作用于哪段文本：'command'（默认）= 剥掉 heredoc 正文后的命令；'full' = 含 heredoc 正文的全文。
+//            只有本来就要看 heredoc 正文的规则才写 'full'，其余一律看命令，免得写进文档的字样误拦
+//   match    命中即拒绝的正则
 //   unless   命中 match 但同时命中它就放行
 //   message  拒绝时给模型看的话：说清为什么、改成什么
 //   origin   出处：哪条规则、哪次事故（日期）
@@ -15,6 +17,7 @@ export type Rule = {
   id: string
   tools: readonly Tool[]
   when?: Condition
+  scope?: 'command' | 'full'
   match: RegExp
   unless?: RegExp
   message: string
@@ -101,6 +104,9 @@ export const RULES: readonly Rule[] = [
     tools: ['Bash', 'PowerShell'],
     when: 'windows',
     match: new RegExp(String.raw`${AT}psql(?:\.exe)?\b[^\n]*?\s-c\s+[^\n]*[\u4e00-\u9fff]`),
+    // psql \u51fa\u73b0\u5728 ssh \u7684\u5f15\u53f7\u53c2\u6570\u91cc = \u5728\u8fdc\u7aef\uff08Linux\uff09\u6267\u884c\uff0c\u6ca1\u6709\u672c\u673a\u4ee3\u7801\u9875\u95ee\u9898\u3002\u4f9d\u636e\uff1a\u4ee3\u7801\u9875\u8f6c\u7801\u53ea\u53d1\u751f\u5728\u672c\u673a psql.exe \u8bfb\u547d\u4ee4\u884c\u65f6\uff0c
+    // \u8fdc\u7aef\u62ff\u5230\u7684\u662f ssh \u8f6c\u53d1\u7684 UTF-8 \u5b57\u8282\u3002\u5b58\u7591\uff1a\u6ca1\u80fd\u5bf9\u771f\u5b9e\u8fdc\u7aef\u5b9e\u6d4b\u4e2d\u6587\u56de\u663e\u662f\u5426\u4fdd\u771f\uff0c\u6545\u6309\u300cpsql \u5728 ssh \u5f15\u53f7\u53c2\u6570\u5185\u300d\u5224\u8fdc\u7aef\u653e\u884c
+    unless: new RegExp(String.raw`${AT}ssh\b${ARGS}\s["'][^"'\n]*\bpsql\b`),
     message: 'Windows 下 psql -c 里的中文会被按系统代码页转码，写进库的是 ? 或乱码，而且返回 UPDATE 1 看起来成功。把 SQL 写进 .sql 文件（Write 工具，UTF-8）再 psql -f。',
     origin: '个人记忆「psql 中文」：一次修库把中文内容写成了全 ?，psql 照样报成功',
   },
@@ -108,12 +114,17 @@ export const RULES: readonly Rule[] = [
     id: 'heredoc-backslash',
     tools: ['Bash'],
     when: 'windows',
-    match: /<<-?\s*['"]?\w+['"]?[\s\S]*?(?:\\\\|\\n)/,
-    message: 'Windows 的 Git Bash 里 heredoc 会把 \\\\ 压成 \\、把字符串里的 \\n 变成真换行，正则和测试字符串会被写坏且到运行时才报。含反斜杠的内容用 Write / Edit 工具写文件，再执行文件。',
-    origin: '个人全局规则第 13 节；2026-09-29 一轮栽三次，2026-12 长任务链又栽两次',
+    scope: 'full',
+    // 只拦不带引号的定界符（<<EOF）且正文里有 \\ 的行。2026-12-14 在本机 Git Bash 实测（od -c 看字节）：
+    //   <<'EOF' 写入 a\\b \n 得 a\\b \n（两个反斜杠原样保留）；<<EOF 写入同样内容得 a\b \n（\\ 被压成 \，\n 仍是反斜杠加 n、不变真换行）；
+    //   命令经 Bash 工具传到 bash 这一层不改反斜杠（printf '%s' 'a\\b' 得两个反斜杠）。所以引号定界放行，\n 不拦
+    match: /(?<!<)<<-?[ \t]*([A-Za-z_]\w*)\b[^\n]*\n(?:(?![ \t]*\1[ \t]*(?:\n|$))[^\n]*\n)*?(?![ \t]*\1[ \t]*(?:\n|$))[^\n]*\\\\/,
+    message: 'Windows 的 Git Bash 里不带引号的 heredoc（<<EOF）会把 \\\\ 压成 \\，正则和测试字符串会被写坏且到运行时才报。把定界符加引号（<<\'EOF\'，bash 不处理反斜杠），或用 Write / Edit 工具写文件再执行。',
+    origin: '个人全局规则第 13 节；2026-09-29 一轮栽三次，2026-12 长任务链又栽两次；2026-12-14 复盘 P20：实测引号定界不受影响，收窄到不带引号的定界符',
   },
   {
     id: 'heredoc-too-long',
+    scope: 'full',
     tools: ['Bash'],
     when: 'windows',
     match: /^(?=[\s\S]*<<)[\s\S]{7500,}$/,
@@ -174,6 +185,7 @@ export const RULES: readonly Rule[] = [
   },
   {
     id: 'closing-keyword-negated',
+    scope: 'full', // 提交说明常写在 -F - <<'EOF' / "$(cat <<'EOF'" 的正文里
     tools: ['Bash', 'PowerShell'],
     match: new RegExp(String.raw`${GIT}commit\b(?=[\s\S]*\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+#\d+)(?=[\s\S]*(?:不关|不结案|暂不关|后再关|后关闭|do not close|don't close))`, 'i'),
     message: '提交说明里写了 Fixes / Closes / Resolves #N，又写了「不关」：GitHub 只认关键字加编号，推到默认分支就会关掉这个 Issue，不看后面的限定语。不结案的提交只写 (#N) 或「见 #N」。',
@@ -213,6 +225,7 @@ export const RULES: readonly Rule[] = [
   },
   {
     id: 'py-stdin-cjk',
+    scope: 'full',
     tools: ['Bash'],
     when: 'windows',
     match: new RegExp(String.raw`(?:^|[\s;&|(/\\])(?:python3?|py)(?:\.exe)?\s+(?:-\S+\s+)*-\s*<<[\s\S]*[一-鿿]`),
@@ -220,13 +233,45 @@ export const RULES: readonly Rule[] = [
     message: 'Windows 上 python 从标准输入（python - <<EOF）读脚本按系统代码页（GBK）解码，heredoc 里的中文锚点会变成乱码、替换命中 0 次且不报错。前面加 PYTHONUTF8=1，或把脚本写成 .py 文件再执行；改含中文的源码优先用 Edit 工具。',
     origin: '一条长任务链的踩坑记录（2026-12-10）：heredoc 喂 python 改中文文件，锚点全部失配',
   },
+  {
+    id: 'git-ssh-command-empty',
+    tools: ['Bash'],
+    match: /(?:^|[\s;&|(])GIT_SSH_COMMAND=(?:""|'')?(?=\s|$)/,
+    message: 'GIT_SSH_COMMAND= 后面是空值（空白或直接接命令）：git 会把空串当成要执行的 ssh 程序，报 cannot spawn : No such file or directory，pull / push 一个都不执行，而后面的命令照常往下走。要用就写完整值（GIT_SSH_COMMAND="ssh -i key" git ...），不用就整个去掉。',
+    origin: '2026-12-13 复盘 P19：后台命令 GIT_SSH_COMMAND= git pull ... && git push ... 报 cannot spawn，推送没发生，随后另一条命令照样释放了任务认领',
+  },
 ]
+
+/**
+ * 剥掉 heredoc 正文（含结束标记行），保留写着 <<'X' 的那一行。
+ * 写进文档、喂给 git commit -F - 的文字不是要执行的命令，不应命中针对命令写法的规则。
+ * 结束标记找不到时，剥到文本末尾（bash 也是这样处理的）。
+ */
+export function stripHeredocs(command: string): string {
+  const out: string[] = []
+  const pending: Array<{ tag: string; dash: boolean }> = []
+  for (const line of command.split('\n')) {
+    if (pending.length > 0) {
+      const { tag, dash } = pending[0]!
+      const cmp = (dash ? line.replace(/^\t+/, '') : line).replace(/\r$/, '')
+      if (cmp === tag) pending.shift()
+      continue
+    }
+    out.push(line)
+    for (const m of line.matchAll(/(?<!<)<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_]\w*))/g)) {
+      pending.push({ tag: (m[2] ?? m[3] ?? m[4])!, dash: m[1] === '-' })
+    }
+  }
+  return out.join('\n')
+}
 
 /** 命中的第一条规则；没有就是 undefined。conditions 是会话开始时算出的前提。 */
 export function check(tool: string, command: string, conditions: ReadonlySet<Condition>): Rule | undefined {
-  return RULES.find(r =>
-    (r.tools as readonly string[]).includes(tool)
-    && (r.when === undefined || conditions.has(r.when))
-    && r.match.test(command)
-    && !(r.unless?.test(command) ?? false))
+  const bare = stripHeredocs(command)
+  return RULES.find(r => {
+    if (!(r.tools as readonly string[]).includes(tool)) return false
+    if (r.when !== undefined && !conditions.has(r.when)) return false
+    const text = r.scope === 'full' ? command : bare
+    return r.match.test(text) && !(r.unless?.test(text) ?? false)
+  })
 }

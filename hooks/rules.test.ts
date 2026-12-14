@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
-import { check, RULES, type Condition } from './rules'
+import { check, RULES, stripHeredocs, type Condition } from './rules'
+import { formatDenial, logDenial } from './denylog'
 
 const NONE = new Set<Condition>()
 const STUB = new Set<Condition>(['python-is-store-stub'])
@@ -63,14 +64,34 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'grep -n Set-Content docs/notes.md'],
   // psql-c-cjk（只在 Windows）
   ['psql-c-cjk', 'Bash', `psql -U app -d app -c "UPDATE t SET title='追踪矩阵' WHERE id=1"`, WIN],
+  ['psql-c-cjk', 'Bash', `ssh root@host "echo ok" && psql -U app -c "UPDATE t SET title='追踪矩阵'"`, WIN],
+  [null, 'Bash', `ssh -i key root@host "cd /opt/app && docker compose exec -T postgres psql -U app -c \\"select * from t where name='原型'\\""`, WIN],
+  [null, 'Bash', `ssh root@host 'psql -U app -c "select 1 from t where n=中文"'`, WIN],
   [null, 'Bash', `psql -U app -d app -c "UPDATE t SET title='追踪矩阵' WHERE id=1"`, NONE],
   [null, 'Bash', 'psql -U app -d app -c "SELECT count(*) FROM t"', WIN],
   [null, 'Bash', 'psql -U app -d app -f fix.sql', WIN],
-  // heredoc-backslash（只在 Windows）
-  ['heredoc-backslash', 'Bash', "cat > re.ts <<'EOF'\nexport const R = /a\\\\b/\nEOF", WIN],
-  ['heredoc-backslash', 'Bash', "python - <<'EOF'\nprint('a\\nb')\nEOF", WIN],
+  // heredoc-backslash（只在 Windows；只拦不带引号的定界符）
+  // 实测（2026-12-14，本机 Git Bash，od -c 看字节）：<<'EOF' 原样保留两个反斜杠；<<EOF 把 \\ 压成 \；\n 两种都不变
+  ['heredoc-backslash', 'Bash', "cat > re.ts <<EOF\nexport const R = /a\\\\b/\nEOF", WIN],
+  ['heredoc-backslash', 'Bash', "python - <<-PY\n\tprint('a\\\\b')\n\tPY", WIN],
+  [null, 'Bash', "cat > re.ts <<'EOF'\nexport const R = /a\\\\b/\nEOF", WIN],
+  [null, 'Bash', "python - <<'EOF'\nprint('a\\nb')\nEOF", WIN],
+  [null, 'Bash', "cat > a.txt <<EOF\nplain\nEOF\nnode -e 'x' # \\\\ 在结束标记之后", WIN],
+  [null, 'Bash', 'echo a <<< "b\\\\c"', WIN],
   [null, 'Bash', "git commit -q -F - <<'EOF'\n说明第一行\n\n说明第二行\nEOF", WIN],
   [null, 'Bash', "cat > re.ts <<'EOF'\nexport const R = /a\\\\b/\nEOF", NONE],
+  // git-ssh-command-empty
+  ['git-ssh-command-empty', 'Bash', 'GIT_SSH_COMMAND= git pull -q --rebase origin main && git push -q origin HEAD:main'],
+  ['git-ssh-command-empty', 'Bash', "cd x; GIT_SSH_COMMAND='' git push origin HEAD"],
+  ['git-ssh-command-empty', 'Bash', 'export GIT_SSH_COMMAND='],
+  [null, 'Bash', 'GIT_SSH_COMMAND="ssh -i ~/.ssh/k" git pull origin main'],
+  [null, 'Bash', "GIT_SSH_COMMAND='ssh -o StrictHostKeyChecking=no' git push origin HEAD"],
+  [null, 'Bash', 'echo $GIT_SSH_COMMAND'],
+  // P17：heredoc 正文里的字样不算命令（写进文档、提交说明）
+  [null, 'Bash', "cat >> traps.md <<'EOF'\n- 有人把 psql -c 中文 当命令；git push origin x | tail -1; echo $?\nEOF", WIN],
+  [null, 'Bash', "cat > notes.md <<'EOF'\ngit add -A 与 git push --no-verify 都不要用\nEOF"],
+  ['add-all', 'Bash', "git add -A <<'EOF'\nx\nEOF"],
+  ['push-pipe', 'Bash', "cat > n.md <<'EOF'\nhello\nEOF\ngit push origin HEAD | tail -1"],
   // heredoc-too-long（只在 Windows）
   ['heredoc-too-long', 'Bash', `cat > big.txt <<'EOF'\n${LONG}\nEOF`, WIN],
   [null, 'Bash', `echo ${LONG}`, WIN],
@@ -119,6 +140,8 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   ['closing-keyword-negated', 'Bash', 'git commit -m "workaround, closes #12 later, do not close yet"'],
   [null, 'Bash', 'git commit -m "修复导出（Fixes #676）"'],
   [null, 'Bash', 'git commit -m "临时绕过，不关单（见 #676）"'],
+  ['closing-keyword-negated', 'Bash', "git commit -F - <<'EOF'\n临时绕过\nFixes #12 待改回后关闭，本提交不关\nEOF"],
+  [null, 'Bash', "git commit -F - <<'EOF'\n修复导出\nFixes #12\nEOF"],
   // remote-compose-up
   ['remote-compose-up', 'Bash', `ssh -i key root@host "cd /opt/app && docker compose up -d grafana backup"`],
   ['remote-compose-up', 'Bash', `ssh root@host 'docker compose up -d --remove-orphans'`],
@@ -156,6 +179,46 @@ test('规则表：该拦的拦、不该拦的放', () => {
   for (const [want, tool, command, conds] of CASES) {
     expect([command, check(tool, command, conds ?? NONE)?.id ?? null]).toEqual([command, want])
   }
+})
+
+test('stripHeredocs：剥正文与结束标记，保留命令行；未结束的剥到末尾', () => {
+  expect(stripHeredocs("cat <<'EOF'\na\nEOF\nls")).toBe("cat <<'EOF'\nls")
+  expect(stripHeredocs('cat <<-X\n\tbody\n\tX\nls')).toBe('cat <<-X\nls')
+  expect(stripHeredocs("cat <<'EOF'\nEOF-not-end\nEOF\nls")).toBe("cat <<'EOF'\nls")
+  expect(stripHeredocs("a <<A; b <<B\n1\nA\n2\nB\nls")).toBe('a <<A; b <<B\nls')
+  expect(stripHeredocs("cat <<'EOF'\nno end")).toBe("cat <<'EOF'")
+  expect(stripHeredocs('cat <<< "x"\nls')).toBe('cat <<< "x"\nls')
+})
+
+// 测试环境没有 fs / env：用内存里的替身，验证 logDenial 对 $.fs / $.env 的用法
+function fakeIo(files: Map<string, string>, env: Record<string, string>, failWrite = false) {
+  return {
+    fs: {
+      read: async (p: string) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p)! },
+      write: async (p: string, d: string) => { if (failWrite) throw new Error('EACCES'); files.set(p, d) },
+    },
+    env: { get: async (n: string) => env[n] },
+  } as unknown as Parameters<typeof logDenial>[0]
+}
+
+test('拒绝日志：一行 = 时间、规则 id、命令前 200 字；追加不覆盖；写失败不抛', async () => {
+  const line = formatDenial('add-all', 'git add -A\n' + 'x'.repeat(300), new Date('2026-12-14T00:00:00Z'))
+  const [t, id, cmd] = line.trimEnd().split('\t')
+  expect(t).toBe('2026-12-14T00:00:00.000Z')
+  expect(id).toBe('add-all')
+  expect(cmd!.length).toBe(200)
+  expect(cmd!.startsWith('git add -A x')).toBe(true)
+
+  const files = new Map<string, string>()
+  const io = fakeIo(files, { USERPROFILE: 'C:\\Users\\u\\' })
+  await logDenial(io, 'add-all', 'git add -A')
+  await logDenial(io, 'rerun-full', 'gh run rerun 1')
+  expect([...files.keys()]).toEqual(['C:\\Users\\u/.dev-guard/denials.log'])
+  const lines = [...files.values()][0]!.trimEnd().split('\n')
+  expect(lines.map(l => l.split('\t')[1])).toEqual(['add-all', 'rerun-full'])
+
+  await logDenial(fakeIo(new Map(), { HOME: '/h' }, true), 'x', 'y') // 写失败：不抛
+  await logDenial(fakeIo(new Map(), {}), 'x', 'y') // 没有用户目录：不写、不抛
 })
 
 test('每条规则都至少有一个该拦的例子（新规则不能没测试就进表）', () => {
