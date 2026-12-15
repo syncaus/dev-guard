@@ -36,7 +36,7 @@
 
 拒绝信息形如 `dev-guard [add-all]：…`，按 id 在规则表里查出处。
 
-匹配前先剥掉 heredoc 正文（`<<'EOF'` 到结束标记之间），写进文档、提交说明的字样不会误拦；规则字段 `scope: 'full'` 表示这条本来就要看正文（heredoc-backslash、heredoc-too-long、py-stdin-cjk、closing-keyword-negated），默认只看命令；`scope: 'unquoted'` 再清空引号里的数据和注释，ssh / `bash -c` / `eval` 的引号参数和 `"$(…)"` 照留（push-pipe、exit-after-pipe、if-cond-pipe）。
+匹配前先剥掉 heredoc 正文（`<<'EOF'` 到结束标记之间），写进文档、提交说明的字样不会误拦；规则字段 `scope: 'full'` 表示这条本来就要看正文（heredoc-backslash、heredoc-too-long、py-stdin-cjk、closing-keyword-negated），默认只看命令；`scope: 'unquoted'` 再清空引号里的数据和注释，ssh / `bash -c` / `eval` 的引号参数和 `"$(…)"` 照留（push-pipe、exit-after-pipe、if-cond-pipe、no-verify、rerun-full、docker-exec-no-i、rebase-then-push、push-then-continue、reset-hard-undo）。提交说明、SQL、grep 模式里的字样因此不会误拦；要看引号里数据的规则（psql-c-cjk、dq-backtick、git-ssh-command-empty 等）仍看原文。
 
 ## 拒绝日志
 
