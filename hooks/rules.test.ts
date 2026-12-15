@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { check, RULES, stripHeredocs, type Condition } from './rules'
+import { check, RULES, stripHeredocs, stripQuotes, type Condition } from './rules'
 import { formatDenial, logDenial } from './denylog'
 
 const NONE = new Set<Condition>()
@@ -21,6 +21,17 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'git push origin main; git log | head'],
   [null, 'Bash', 'node hooks/block-git-push-pipe.mjs < x.json | cut -c1-90'],
   [null, 'PowerShell', 'git push origin main | Select-Object -Last 2'],
+  // #5：紧跟着的下一条命令用 ${PIPESTATUS[0]} 取了推送的退出码 → 放行；引号里的 git push 不是命令 → 放行
+  [null, 'Bash', 'git push origin HEAD:main 2>&1 | tail -5; echo push_exit=${PIPESTATUS[0]}'],
+  [null, 'Bash', 'git push origin HEAD 2>&1 | grep -v remote | tail -3; echo "push exit ${PIPESTATUS[0]}"'],
+  [null, 'Bash', 'git push origin HEAD | tail -1\n[ "${PIPESTATUS[0]}" -eq 0 ] && deploy'],
+  [null, 'Bash', `ssh host 'ps aux | grep -E "receive-pack|git push|index-pack" | grep -v grep'`],
+  [null, 'Bash', 'grep -nE "git push|tail" notes.md | head'],
+  [null, 'Bash', "cat > repro.mjs <<'EOF'\nconst c = 'git push origin HEAD | tail -1'\nEOF\nnode repro.mjs"],
+  ['push-pipe', 'Bash', 'git push origin HEAD:main 2>&1 | tail -3 && deploy'],
+  ['push-pipe', 'Bash', 'git push origin HEAD | tail -3; deploy; echo ${PIPESTATUS[0]}'],
+  ['push-pipe', 'Bash', 'echo "${PIPESTATUS[0]}"; git push origin HEAD | tail -1'],
+  ['push-pipe', 'Bash', 'git commit -m "a | b; c" && git push origin HEAD | tail -1'],
   // add-all
   ['add-all', 'Bash', 'git add -A'],
   ['add-all', 'Bash', 'git add .'],
@@ -188,6 +199,15 @@ test('stripHeredocs：剥正文与结束标记，保留命令行；未结束的�
   expect(stripHeredocs("a <<A; b <<B\n1\nA\n2\nB\nls")).toBe('a <<A; b <<B\nls')
   expect(stripHeredocs("cat <<'EOF'\nno end")).toBe("cat <<'EOF'")
   expect(stripHeredocs('cat <<< "x"\nls')).toBe('cat <<< "x"\nls')
+})
+
+test('stripQuotes：清空引号内容、保留引号；双引号里的 ${…} / $name 保留；转义与未闭合', () => {
+  expect(stripQuotes(`a 'x | y' b`)).toBe(`a '' b`)
+  expect(stripQuotes(`echo "exit=\${PIPESTATUS[0]} $x|y"`)).toBe(`echo "\${PIPESTATUS[0]}$x"`)
+  expect(stripQuotes(`echo "a \\" | b" | c`)).toBe(`echo "" | c`)
+  expect(stripQuotes(`echo \\" | b`)).toBe(`echo \\" | b`)
+  expect(stripQuotes(`echo "it's" 'a"b' | c`)).toBe(`echo "" '' | c`)
+  expect(stripQuotes(`echo 'open | x`)).toBe(`echo '`)
 })
 
 // 测试环境没有 fs / env：用内存里的替身，验证 logDenial 对 $.fs / $.env 的用法

@@ -4,7 +4,9 @@
 //   tools    对哪个命令工具生效（Bash / PowerShell）
 //   when     可选的前提，由 register.ts 在会话开始时算好（如 'python-is-store-stub'）
 //   scope    match / unless 作用于哪段文本：'command'（默认）= 剥掉 heredoc 正文后的命令；'full' = 含 heredoc 正文的全文。
-//            只有本来就要看 heredoc 正文的规则才写 'full'，其余一律看命令，免得写进文档的字样误拦
+//            只有本来就要看 heredoc 正文的规则才写 'full'，其余一律看命令，免得写进文档的字样误拦；
+//            'unquoted' = 在 'command' 的基础上再清空引号里的内容（见 stripQuotes），给「引号里的字样只是参数」会误拦的规则用。
+//            要看引号里内容的规则（ssh '…' 远端命令、-m "…" 说明、-c "…" 脚本）不能用它
 //   match    命中即拒绝的正则
 //   unless   命中 match 但同时命中它就放行
 //   message  拒绝时给模型看的话：说清为什么、改成什么
@@ -17,7 +19,7 @@ export type Rule = {
   id: string
   tools: readonly Tool[]
   when?: Condition
-  scope?: 'command' | 'full'
+  scope?: 'command' | 'full' | 'unquoted'
   match: RegExp
   unless?: RegExp
   message: string
@@ -35,10 +37,12 @@ export const RULES: readonly Rule[] = [
   {
     id: 'push-pipe',
     tools: ['Bash'],
-    match: new RegExp(String.raw`${GIT}push\b${ARGS}\|(?!\|)`),
+    scope: 'unquoted', // grep -E "receive-pack|git push" 这类引号里的字样不是推送（#5）
+    // 管道之后紧跟的那一条命令引用了 PIPESTATUS（它只在下一条命令里还是这条管道的值）= 已取到推送的真实退出码，放行（#5）
+    match: new RegExp(String.raw`${GIT}push\b${ARGS}\|(?!\|)(?!(?:[^;&\n]|>&|&>)*(?:;|&&|\|\||\n)\s*[^;&|\n]*\$\{?PIPESTATUS\b)`),
     unless: /set\s+-o\s+pipefail/,
-    message: 'git push 后面接了管道（| tail 等），管道会吞掉推送的退出码：推送被拒时后面的 && 照样执行。去掉管道直接推；要截输出就在命令开头加 set -o pipefail;。',
-    origin: '2026-12-13：推 GitHub 被拒，| tail 吞掉退出码，&& 继续把另一个远端推了上去，两边 main 分叉',
+    message: 'git push 后面接了管道（| tail 等），管道会吞掉推送的退出码：推送被拒时后面的 && 照样执行。去掉管道直接推；要截输出就在命令开头加 set -o pipefail;，或在管道后紧跟的下一条命令里用 ${PIPESTATUS[0]} 判推送的退出码。',
+    origin: '2026-12-13：推 GitHub 被拒，| tail 吞掉退出码，&& 继续把另一个远端推了上去，两边 main 分叉；2026-12-15 #5 放行 PIPESTATUS 与引号里的字样',
   },
   {
     id: 'add-all',
@@ -265,13 +269,48 @@ export function stripHeredocs(command: string): string {
   return out.join('\n')
 }
 
+/**
+ * 清空单引号、双引号里的内容，引号本身保留（'a|b' → ''）。双引号里的 ${…} 和 $name 会被展开，照留。
+ * 引号外的反斜杠转义下一个字符；双引号里 \" 不结束字符串。未闭合的引号清到文本末尾。
+ * 不处理双引号里的 $(…) 命令替换（其中的命令会被一并清掉）。
+ */
+export function stripQuotes(text: string): string {
+  let out = ''
+  let i = 0
+  while (i < text.length) {
+    const c = text[i]!
+    if (c === '\\') { out += text.slice(i, i + 2); i += 2; continue }
+    if (c === "'") {
+      const end = text.indexOf("'", i + 1)
+      out += end < 0 ? "'" : "''"
+      i = end < 0 ? text.length : end + 1
+      continue
+    }
+    if (c === '"') {
+      out += '"'
+      i++
+      while (i < text.length && text[i] !== '"') {
+        const kept = /^(?:\$\{[^}"]*\}|\$\w+)/.exec(text.slice(i))
+        if (kept) { out += kept[0]; i += kept[0].length; continue }
+        i += text[i] === '\\' ? 2 : 1
+      }
+      if (i < text.length) { out += '"'; i++ }
+      continue
+    }
+    out += c
+    i++
+  }
+  return out
+}
+
 /** 命中的第一条规则；没有就是 undefined。conditions 是会话开始时算出的前提。 */
 export function check(tool: string, command: string, conditions: ReadonlySet<Condition>): Rule | undefined {
   const bare = stripHeredocs(command)
+  let unquoted: string | undefined
   return RULES.find(r => {
     if (!(r.tools as readonly string[]).includes(tool)) return false
     if (r.when !== undefined && !conditions.has(r.when)) return false
-    const text = r.scope === 'full' ? command : bare
+    const text = r.scope === 'full' ? command : r.scope === 'unquoted' ? (unquoted ??= stripQuotes(bare)) : bare
     return r.match.test(text) && !(r.unless?.test(text) ?? false)
   })
 }
