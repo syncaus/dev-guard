@@ -47,6 +47,12 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   ['push-pipe', 'Bash', "echo $'it\\'s' ; git push origin HEAD | tail -3 && deploy"],
   ['push-pipe', 'Bash', "ssh host 'cd /srv/repo && git push origin main 2>&1 | tail -3 && ./deploy.sh'"],
   ['push-pipe', 'Bash', 'bash -c "cd /srv/repo && git push origin main | tail -1 && deploy"'],
+  ['push-pipe', 'Bash', 'bash -c "git push origin main | tail -1 && deploy"'],
+  ['push-pipe', 'Bash', 'git push origin HEAD \\\n  | tail -3 && deploy'],
+  ['push-pipe', 'Bash', 'echo y | git push origin HEAD | tail -1; echo ${PIPESTATUS[0]}'],
+  ['push-pipe', 'Bash', '{ git push origin HEAD | tail -1; }; deploy'],
+  [null, 'Bash', '{ git push origin HEAD | tail -1; }; echo ${PIPESTATUS[0]}'],
+  [null, 'Bash', 'echo y | git push origin HEAD && deploy'],
   ['push-pipe', 'Bash', "echo 'open ; git push origin HEAD | tail -1"],
   // add-all
   ['add-all', 'Bash', 'git add -A'],
@@ -58,6 +64,9 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   // no-verify
   ['no-verify', 'Bash', 'git commit -m "x" --no-verify'],
   ['no-verify', 'PowerShell', 'git push --no-verify origin main'],
+  ['no-verify', 'Bash', `ssh host 'cd /srv/r && git push --no-verify origin main'`],
+  [null, 'Bash', 'git commit -m "不再允许 --no-verify"'],
+  [null, 'PowerShell', "git commit -m '不再允许 --no-verify'"],
   [null, 'Bash', 'git commit -m "说明 --no-verify 不许用"'.replace(' --no-verify', '')],
   // checkout-dir
   ['checkout-dir', 'Bash', 'git checkout -- .'],
@@ -70,6 +79,7 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   ['rerun-full', 'Bash', 'gh run rerun 123456789'],
   [null, 'Bash', 'gh run rerun 123456789 --failed'],
   [null, 'Bash', 'gh run rerun --job 123'],
+  [null, 'Bash', 'git commit -m "说明 gh run rerun 123 的代价"'],
   // bare-python（只在 python 是商店占位程序时生效）
   ['bare-python', 'Bash', 'python -c "print(1)"', STUB],
   ['bare-python', 'Bash', "cd x && python - <<'EOF'", STUB],
@@ -139,6 +149,7 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', "docker exec -i pg psql -U app <<'SQL'\nSELECT 1;\nSQL"],
   [null, 'Bash', 'cat fix.sql | docker exec -i pg psql -U app'],
   [null, 'Bash', 'docker exec pg psql -U app -c "SELECT 1"'],
+  [null, 'Bash', 'docker exec pg psql -U app -c "select 1 where a < b"'],
   // git-archive-crlf（只在 Windows）
   ['git-archive-crlf', 'Bash', 'git archive --format=tar.gz -o out.tar.gz HEAD', WIN],
   [null, 'Bash', 'git -c core.autocrlf=false -c core.eol=lf archive --format=tar.gz -o out.tar.gz HEAD', WIN],
@@ -148,6 +159,7 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   ['rebase-then-push', 'Bash', 'git rebase origin/main; git push -f origin fix-1'],
   [null, 'Bash', 'git pull -q --rebase origin main && git push -q origin HEAD:main'],
   [null, 'Bash', 'if git pull -q --rebase origin main; then git push origin HEAD:main; else echo REBASE_FAILED; fi'],
+  [null, 'Bash', 'git commit -m "说明 git rebase x; git push y 的坑"'],
   // if-cond-pipe
   ['if-cond-pipe', 'Bash', 'if git pull --rebase origin main 2>&1 | tail -1; then git push origin HEAD:main; fi'],
   ['if-cond-pipe', 'Bash', 'while git fetch origin | grep -q x; do sleep 5; done'],
@@ -163,11 +175,13 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'git push -q origin HEAD:main; echo "push exit $?"; git log -1 --oneline'],
   [null, 'Bash', 'git push origin HEAD:main && python scripts/claim.py done task-1'],
   [null, 'Bash', 'if git push origin HEAD:main; then python scripts/claim.py done task-1; fi'],
+  [null, 'Bash', 'git commit -m "docs: 不要写 git push origin main; git push backup main"'],
   // reset-hard-undo
   ['reset-hard-undo', 'Bash', 'git reset --hard HEAD~1'],
   ['reset-hard-undo', 'PowerShell', 'git reset HEAD^ --hard'],
   [null, 'Bash', 'git reset --soft HEAD~1'],
   [null, 'Bash', 'git reset --hard origin/main'],
+  [null, 'Bash', 'git commit -m "不要 git reset --hard HEAD~1"'],
   // closing-keyword-negated
   ['closing-keyword-negated', 'Bash', 'git commit -m "临时绕过（Fixes #676 待改回后关闭，本提交不关）"'],
   ['closing-keyword-negated', 'Bash', 'git commit -m "workaround, closes #12 later, do not close yet"'],
@@ -234,8 +248,9 @@ test('stripQuotes：清空引号里的数据和注释；会执行的部分照留
   expect(stripQuotes(`ls # don't | x\necho 'a|b'`)).toBe(`ls #\necho ''`)
   expect(stripQuotes(`echo \${#a} 'x'`)).toBe(`echo \${#a} ''`)
   expect(stripQuotes(`x="$(a | b)" y="c|d"`)).toBe(`x="$(a | b)" y=""`)
-  expect(stripQuotes(`ssh h 'a | grep "x|y"' | z 'q'`)).toBe(`ssh h 'a | grep ""' | z ''`)
-  expect(stripQuotes(`docker exec c sh -c "a | b 'p|q'"`)).toBe(`docker exec c sh -c "a | b ''"`)
+  expect(stripQuotes(`ssh h 'a | grep "x|y"' | z 'q'`)).toBe(`ssh h ' a | grep "" ' | z ''`)
+  expect(stripQuotes(`docker exec c sh -c "a | b 'p|q'"`)).toBe(`docker exec c sh -c " a | b '' "`)
+  expect(stripQuotes('a \\\n| b \\x')).toBe('a  | b \\x')
 })
 
 // 测试环境没有 fs / env：用内存里的替身，验证 logDenial 对 $.fs / $.env 的用法

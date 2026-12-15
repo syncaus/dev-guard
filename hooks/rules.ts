@@ -29,7 +29,8 @@ export type Rule = {
 /** 一条命令的开头：行首，或空白 ; & | ( 之后（避免把文件名里的 git-push 之类当成命令） */
 const AT = String.raw`(?:^|[\s;&|(])`
 /** git 及它的全局选项（-C <目录>、-c <配置>、--xxx），后面接子命令 */
-const GIT = String.raw`${AT}git(?:\s+-[Cc]\s+\S+|\s+--[\w-]+(?:=\S+)?)*\s+`
+const GIT_WORD = String.raw`git(?:\s+-[Cc]\s+\S+|\s+--[\w-]+(?:=\S+)?)*\s+`
+const GIT = String.raw`${AT}${GIT_WORD}`
 /** 同一条命令内的参数：到 ; && || 换行为止；2>&1、&> 这类重定向里的 & 不算断开 */
 const ARGS = String.raw`(?:[^;&|\n]|>&|&>)*`
 /** 管道其余各段：单个 | 或 |& 相连，到 ; && || 换行 ) 为止（遇 ) 说明在子 shell 里，PIPESTATUS 出了子 shell 就不是这条管道的） */
@@ -43,8 +44,9 @@ export const RULES: readonly Rule[] = [
     tools: ['Bash'],
     scope: 'unquoted', // grep -E "receive-pack|git push" 这类引号里的字样不是推送（#5）
     // 放行（#5）：管道后用 ; 或换行接的下一条命令引用了 ${PIPESTATUS[0]}，且它是整段最后一条命令——只是把推送的退出码报出来，后面没有会被带着执行的命令。
-    // 判定后再接命令（[ "${PIPESTATUS[0]}" = 0 ] && deploy）也拦：看不出后续是否真受它约束，宁可让模型改用 pipefail
-    match: new RegExp(String.raw`${GIT}push\b${ARGS}\|(?!\|)(?!${PIPE_REST}(?:;|\n)\s*[^;&|\n]*${PIPESTATUS0}[^;&|\n]*;?\s*$)`),
+    // 判定后再接命令（[ "${PIPESTATUS[0]}" = 0 ] && deploy）也拦：看不出后续是否真受它约束，宁可让模型改用 pipefail。
+    // 管道包在 { …; } 里不影响 PIPESTATUS，照放；推送不是管道第一段（echo y | git push | tail）时 [0] 不是推送的，一律拦
+    match: new RegExp(String.raw`(?:(?<!\|)\|&?\s*${GIT_WORD}push\b${ARGS}\|(?!\|)|${GIT}push\b${ARGS}\|(?!\|)(?!${PIPE_REST}(?:;\s*\}\s*)?(?:;|\n)\s*[^;&|\n]*${PIPESTATUS0}[^;&|\n]*;?\s*$))`),
     unless: /set\s+-o\s+pipefail/,
     message: 'git push 后面接了管道（| tail 等），管道会吞掉推送的退出码：推送被拒时后面的 && 照样执行。去掉管道直接推；要截输出就在命令开头加 set -o pipefail;。只想看退出码时，可以在整条命令最后单独接一句 echo "push_exit=${PIPESTATUS[0]}"。',
     origin: '2026-12-13：推 GitHub 被拒，| tail 吞掉退出码，&& 继续把另一个远端推了上去，两边 main 分叉；2026-12-15 #5 放行 PIPESTATUS 与引号里的字样',
@@ -59,6 +61,7 @@ export const RULES: readonly Rule[] = [
   {
     id: 'no-verify',
     tools: ['Bash', 'PowerShell'],
+    scope: 'unquoted', // git commit -m "不再允许 --no-verify" 里的是说明文字
     match: new RegExp(String.raw`${GIT}(?:commit|push|merge|rebase|am|cherry-pick)\b${ARGS}\s--no-verify\b`),
     message: '不要用 --no-verify 跳过钩子。钩子拦下就修掉它报的问题；修不掉就停下来说明原因。',
     origin: '个人全局规则第 10 节；2026-10-04 用 --no-verify 绕过 pre-push 门禁的违规',
@@ -73,6 +76,7 @@ export const RULES: readonly Rule[] = [
   {
     id: 'rerun-full',
     tools: ['Bash', 'PowerShell'],
+    scope: 'unquoted', // git commit -m "… gh run rerun 123" 里的是说明文字
     match: new RegExp(String.raw`${AT}gh\s+run\s+rerun\b`),
     unless: /--failed\b|--job\b/,
     message: 'gh run rerun 不带 --failed 会整轮重跑所有 job，浪费 Actions 额度。用 gh run rerun <id> --failed 只重跑失败的。',
@@ -90,7 +94,8 @@ export const RULES: readonly Rule[] = [
     id: 'exit-after-pipe',
     tools: ['Bash'],
     scope: 'unquoted', // grep -cE "foo|bar" x; echo $? 里的 | 是数据（#5）
-    match: new RegExp(String.raw`(?<!\|)\|(?!\|)(?:[^;&\n]|>&|&>)*(?:;|&&)\s*echo\b[^;&\n]*\$\?`),
+    // 管道后的扫描遇下一个单独的 | 就停（从最后一个 | 起匹配即可），否则几千段的管道会从每个 | 各扫一遍到结尾
+    match: new RegExp(String.raw`(?<!\|)\|(?!\|)(?:[^;&|\n]|\|\||>&|&>)*(?:;|&&)\s*echo\b[^;&\n]*\$\?`),
     unless: /set\s+-o\s+pipefail/,
     message: '管道后面 echo $? 拿到的是最后一段（tail / head / grep）的退出码，恒为 0，不是前面命令的。要退出码就别接管道：cmd > 日志文件 2>&1; echo "exit=$?"，再读日志；非要管道就用 ${PIPESTATUS[0]} 或开头加 set -o pipefail;。',
     origin: '个人记忆「管道吞掉退出码」：2026-08-13 三处门禁报 exit=0 实为没测到；2026-08-27 tsc | head 读成 0，真值 2，假绿混到生产',
@@ -151,6 +156,7 @@ export const RULES: readonly Rule[] = [
   {
     id: 'docker-exec-no-i',
     tools: ['Bash', 'PowerShell'],
+    scope: 'unquoted', // psql -c "… where a < b" 里的 < 是 SQL
     match: new RegExp(String.raw`(?:${AT}docker\s+exec\b(?![^\n<|]*?\s-[a-zA-Z]*i[a-zA-Z]*\b)[^\n|]*?(?:<<|<\s*\S)|\|\s*docker\s+exec\b(?![^\n]*?\s-[a-zA-Z]*i[a-zA-Z]*\b))`),
     message: 'docker exec 不带 -i 时标准输入不会转进容器：heredoc 或管道喂的内容被整段吞掉，命令读到 EOF 立刻退出，无输出、退出码 0，看起来像成功。加 -i（docker exec -i ...）。',
     origin: '个人记忆：docker exec 喂 psql heredoc 没加 -i，事务根本没跑，回查表才发现',
@@ -167,6 +173,7 @@ export const RULES: readonly Rule[] = [
   {
     id: 'rebase-then-push',
     tools: ['Bash'],
+    scope: 'unquoted', // 提交说明里写的 git rebase x; git push y 不是命令
     match: new RegExp(String.raw`${GIT}(?:pull\b${ARGS}--rebase\b|rebase\b)${ARGS};(?!\s*then\b)[^\n]*?${GIT}push\b`),
     message: '变基和推送之间用了分号：变基冲突停在中途时，推送照样执行，把半截历史推上去。写成 git pull --rebase ... && git push ...，或 if git pull --rebase ...; then git push ...; fi。',
     origin: '个人记忆「推送前守住变基」：2026-10-08 变基冲突停在中途，分号后的推送把只含前一个提交的 HEAD 推上了主分支，后一个提交漏推',
@@ -183,6 +190,7 @@ export const RULES: readonly Rule[] = [
   {
     id: 'push-then-continue',
     tools: ['Bash'],
+    scope: 'unquoted', // 提交说明里写的 git push a; git push b 不是命令
     match: new RegExp(String.raw`${GIT}push\b${ARGS};(?!\s*then\b)[^\n]*?(?:${GIT}(?:push|worktree\s+remove|branch\s+-[dD])\b|claim\.py\s+done\b)`),
     message: '推送后面用分号接了「推另一个远端 / 释放认领 / 删 worktree / 删分支」：推送被拒（门禁跑的几分钟里别人先推了是常态）时这些照样执行。用 && 串起来，或放进 if git push ...; then ...; fi 的成功分支。',
     origin: '个人记忆「推送前守住变基」：2026-10-13 主仓库拒收后另一个远端照收、认领照放，两边分叉；2026-10-14 推送失败后 worktree 和分支照删，提交只剩悬空对象',
@@ -190,6 +198,7 @@ export const RULES: readonly Rule[] = [
   {
     id: 'reset-hard-undo',
     tools: ['Bash', 'PowerShell'],
+    scope: 'unquoted', // git commit -m "不要 git reset --hard HEAD~1" 里的是说明文字
     match: new RegExp(String.raw`${GIT}reset\b(?=${ARGS}\s--hard\b)(?=${ARGS}\sHEAD(?:~|\^|@\{))`),
     message: '用 git reset --hard HEAD~N 撤提交会连带清掉工作区里所有未提交的改动，无从恢复。撤提交用 git reset --soft HEAD~N（改动留在暂存区），要丢的文件再单独删。',
     origin: '个人记忆「撤探针提交别用 reset --hard」：2026-10-11 撤一个临时探针提交，把 6 个文件的未提交改动一起清掉，只能重做',
@@ -276,44 +285,63 @@ export function stripHeredocs(command: string): string {
   return out.join('\n')
 }
 
-/** 引号参数是要执行的命令的那些命令：ssh 远端命令、bash/sh -c 脚本、eval */
-const CODE_ARG_CMD = /(?:^|\s)(?:ssh|bash|sh|zsh|eval)(?:\.exe)?\s/
+/** 引号参数是要执行的命令的那些命令：ssh 远端命令、bash/sh -c 脚本、eval（前面须是空白；段首时补一个空格再判） */
+const CODE_ARG_CMD = /\s(?:ssh|bash|sh|zsh|eval)(?:\.exe)?\s/
+/** 分开命令的字符：之后是新的一段，重新判 CODE_ARG_CMD */
+const SEPS = [';', '&', '|', '\n', '(']
 
 /**
  * 清掉命令里的「数据」，留下要执行的部分，给 scope 'unquoted' 的规则用：
  * - 引号里的内容清空、引号保留（grep -E 'a|b' → grep -E ''）；双引号里的 ${…}、$name、$? 等会展开，照留
  * - 注释（词首的 # 到行尾）清空，只留 #
  * 往「多拦」的方向保守处理：
- * - ssh / bash -c / sh -c / eval 的引号参数是要执行的命令：保留，只对里面再剥一层
+ * - ssh / bash -c / sh -c / eval 的引号参数是要执行的命令：保留，只对里面再剥一层；前后补空格，让规则的 AT 认出开头的命令
+ * - 行尾续行（\ 加换行）换成空格，和 bash 一样把两行接成一条命令
  * - 双引号里有 $(…) 或反引号（命令替换会执行）：整段保留
  * - 未闭合的引号：从引号起原样保留
  * 转义：引号外和双引号里的 \ 转义下一个字符；$'…' 里的 \' 不结束字符串
  */
 export function stripQuotes(text: string): string {
   let out = ''
+  // 当前这段命令从 out 的 segStart 起；segCode = 这段已出现 ssh / bash 等；scanned = 已判到 out 的哪里（只判新增部分，免得引号多时平方级变慢）
+  let segStart = 0
+  let segCode = false
+  let scanned = 0
+  const add = (s: string) => {
+    out += s
+    const k = Math.max(...SEPS.map(ch => s.lastIndexOf(ch)))
+    if (k >= 0) { segStart = scanned = out.length - s.length + k + 1; segCode = false }
+  }
+  const inCodeArg = () => {
+    if (!segCode) {
+      const from = Math.max(segStart, scanned - 12) // 往回多看 12 个字符，盖住跨在两次判之间的 eval.exe 加前后空白
+      segCode = CODE_ARG_CMD.test((from === segStart ? ' ' : '') + out.slice(from))
+      scanned = out.length
+    }
+    return segCode
+  }
   let i = 0
   while (i < text.length) {
     const c = text[i]!
-    if (c === '\\') { out += text.slice(i, i + 2); i += 2; continue }
+    if (c === '\\') { add(text[i + 1] === '\n' ? ' ' : text.slice(i, i + 2)); i += 2; continue }
     if (c === '#' && /(?:^|[\s;&|(])$/.test(out.slice(-1))) {
       const nl = text.indexOf('\n', i)
-      out += '#'
+      add('#')
       i = nl < 0 ? text.length : nl
       continue
     }
     if (c === "'" || c === '"') {
       const end = closingQuote(text, i, c === '"' || out.endsWith('$'))
-      if (end < 0) { out += text.slice(i); break }
+      if (end < 0) { add(text.slice(i)); break }
       const inner = text.slice(i + 1, end)
-      const seg = out.slice(Math.max(...[';', '&', '|', '\n', '('].map(s => out.lastIndexOf(s))) + 1)
-      if (CODE_ARG_CMD.test(seg)) out += c + stripQuotes(inner) + c
-      else if (c === '"' && /\$\(|`/.test(inner)) out += c + inner + c
-      else if (c === '"') out += c + (inner.match(/\$\{[^}]{0,100}\}|\$(?:\w+|[?#@!*$-])/g) ?? []).join('') + c
-      else out += c + c
+      if (inCodeArg()) add(c + ' ' + stripQuotes(inner) + ' ' + c)
+      else if (c === '"' && /\$\(|`/.test(inner)) add(c + inner + c)
+      else if (c === '"') add(c + (inner.match(/\$\{[^}]{0,100}\}|\$(?:\w+|[?#@!*$-])/g) ?? []).join('') + c)
+      else add(c + c)
       i = end + 1
       continue
     }
-    out += c
+    add(c)
     i++
   }
   return out
