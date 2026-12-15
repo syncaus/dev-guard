@@ -5,8 +5,8 @@
 //   when     可选的前提，由 register.ts 在会话开始时算好（如 'python-is-store-stub'）
 //   scope    match / unless 作用于哪段文本：'command'（默认）= 剥掉 heredoc 正文后的命令；'full' = 含 heredoc 正文的全文。
 //            只有本来就要看 heredoc 正文的规则才写 'full'，其余一律看命令，免得写进文档的字样误拦；
-//            'unquoted' = 在 'command' 的基础上再清空引号里的内容（见 stripQuotes），给「引号里的字样只是参数」会误拦的规则用。
-//            要看引号里内容的规则（ssh '…' 远端命令、-m "…" 说明、-c "…" 脚本）不能用它
+//            'unquoted' = 在 'command' 的基础上再清空引号里的数据和注释（见 stripQuotes），给「引号里的 | ; 只是参数」会误拦的规则用。
+//            ssh / bash -c / eval 的引号参数、"$(…)" 照留，所以要看 -m "…" 说明、psql -c "…" 这类数据的规则不能用它
 //   match    命中即拒绝的正则
 //   unless   命中 match 但同时命中它就放行
 //   message  拒绝时给模型看的话：说清为什么、改成什么
@@ -32,16 +32,21 @@ const AT = String.raw`(?:^|[\s;&|(])`
 const GIT = String.raw`${AT}git(?:\s+-[Cc]\s+\S+|\s+--[\w-]+(?:=\S+)?)*\s+`
 /** 同一条命令内的参数：到 ; && || 换行为止；2>&1、&> 这类重定向里的 & 不算断开 */
 const ARGS = String.raw`(?:[^;&|\n]|>&|&>)*`
+/** 管道其余各段：单个 | 或 |& 相连，到 ; && || 换行 ) 为止（遇 ) 说明在子 shell 里，PIPESTATUS 出了子 shell 就不是这条管道的） */
+const PIPE_REST = String.raw`&?(?:\|&|\|(?!\|)|>&|&>|[^;&|\n)])*`
+/** 推送退出码：${PIPESTATUS[0]}、${PIPESTATUS}、$PIPESTATUS（[1] 起是后面各段的，不算） */
+const PIPESTATUS0 = String.raw`\$(?:PIPESTATUS\b(?!\[)|\{PIPESTATUS(?:\[0\])?\})`
 
 export const RULES: readonly Rule[] = [
   {
     id: 'push-pipe',
     tools: ['Bash'],
     scope: 'unquoted', // grep -E "receive-pack|git push" 这类引号里的字样不是推送（#5）
-    // 管道之后紧跟的那一条命令引用了 PIPESTATUS（它只在下一条命令里还是这条管道的值）= 已取到推送的真实退出码，放行（#5）
-    match: new RegExp(String.raw`${GIT}push\b${ARGS}\|(?!\|)(?!(?:[^;&\n]|>&|&>)*(?:;|&&|\|\||\n)\s*[^;&|\n]*\$\{?PIPESTATUS\b)`),
+    // 放行（#5）：管道后用 ; 或换行接的下一条命令引用了 ${PIPESTATUS[0]}，且它是整段最后一条命令——只是把推送的退出码报出来，后面没有会被带着执行的命令。
+    // 判定后再接命令（[ "${PIPESTATUS[0]}" = 0 ] && deploy）也拦：看不出后续是否真受它约束，宁可让模型改用 pipefail
+    match: new RegExp(String.raw`${GIT}push\b${ARGS}\|(?!\|)(?!${PIPE_REST}(?:;|\n)\s*[^;&|\n]*${PIPESTATUS0}[^;&|\n]*;?\s*$)`),
     unless: /set\s+-o\s+pipefail/,
-    message: 'git push 后面接了管道（| tail 等），管道会吞掉推送的退出码：推送被拒时后面的 && 照样执行。去掉管道直接推；要截输出就在命令开头加 set -o pipefail;，或在管道后紧跟的下一条命令里用 ${PIPESTATUS[0]} 判推送的退出码。',
+    message: 'git push 后面接了管道（| tail 等），管道会吞掉推送的退出码：推送被拒时后面的 && 照样执行。去掉管道直接推；要截输出就在命令开头加 set -o pipefail;。只想看退出码时，可以在整条命令最后单独接一句 echo "push_exit=${PIPESTATUS[0]}"。',
     origin: '2026-12-13：推 GitHub 被拒，| tail 吞掉退出码，&& 继续把另一个远端推了上去，两边 main 分叉；2026-12-15 #5 放行 PIPESTATUS 与引号里的字样',
   },
   {
@@ -84,6 +89,7 @@ export const RULES: readonly Rule[] = [
   {
     id: 'exit-after-pipe',
     tools: ['Bash'],
+    scope: 'unquoted', // grep -cE "foo|bar" x; echo $? 里的 | 是数据（#5）
     match: new RegExp(String.raw`(?<!\|)\|(?!\|)(?:[^;&\n]|>&|&>)*(?:;|&&)\s*echo\b[^;&\n]*\$\?`),
     unless: /set\s+-o\s+pipefail/,
     message: '管道后面 echo $? 拿到的是最后一段（tail / head / grep）的退出码，恒为 0，不是前面命令的。要退出码就别接管道：cmd > 日志文件 2>&1; echo "exit=$?"，再读日志；非要管道就用 ${PIPESTATUS[0]} 或开头加 set -o pipefail;。',
@@ -168,6 +174,7 @@ export const RULES: readonly Rule[] = [
   {
     id: 'if-cond-pipe',
     tools: ['Bash'],
+    scope: 'unquoted', // if git grep -qE "foo|bar" 里的 | 是数据（#5）
     match: new RegExp(String.raw`${AT}(?:if|while|until)\s+(?:!\s+)?git\b[^;\n]*?(?<!\|)\|(?!\|)[^;\n]*;\s*(?:then|do)\b`),
     unless: /set\s+-o\s+pipefail/,
     message: 'if / while 的条件里 git 命令接了管道：判的是管道最后一段（tail / grep）的退出码，git 失败也当成功。把 git 单独放进条件，输出另行处理。',
@@ -269,10 +276,18 @@ export function stripHeredocs(command: string): string {
   return out.join('\n')
 }
 
+/** 引号参数是要执行的命令的那些命令：ssh 远端命令、bash/sh -c 脚本、eval */
+const CODE_ARG_CMD = /(?:^|\s)(?:ssh|bash|sh|zsh|eval)(?:\.exe)?\s/
+
 /**
- * 清空单引号、双引号里的内容，引号本身保留（'a|b' → ''）。双引号里的 ${…} 和 $name 会被展开，照留。
- * 引号外的反斜杠转义下一个字符；双引号里 \" 不结束字符串。未闭合的引号清到文本末尾。
- * 不处理双引号里的 $(…) 命令替换（其中的命令会被一并清掉）。
+ * 清掉命令里的「数据」，留下要执行的部分，给 scope 'unquoted' 的规则用：
+ * - 引号里的内容清空、引号保留（grep -E 'a|b' → grep -E ''）；双引号里的 ${…}、$name、$? 等会展开，照留
+ * - 注释（词首的 # 到行尾）清空，只留 #
+ * 往「多拦」的方向保守处理：
+ * - ssh / bash -c / sh -c / eval 的引号参数是要执行的命令：保留，只对里面再剥一层
+ * - 双引号里有 $(…) 或反引号（命令替换会执行）：整段保留
+ * - 未闭合的引号：从引号起原样保留
+ * 转义：引号外和双引号里的 \ 转义下一个字符；$'…' 里的 \' 不结束字符串
  */
 export function stripQuotes(text: string): string {
   let out = ''
@@ -280,27 +295,38 @@ export function stripQuotes(text: string): string {
   while (i < text.length) {
     const c = text[i]!
     if (c === '\\') { out += text.slice(i, i + 2); i += 2; continue }
-    if (c === "'") {
-      const end = text.indexOf("'", i + 1)
-      out += end < 0 ? "'" : "''"
-      i = end < 0 ? text.length : end + 1
+    if (c === '#' && /(?:^|[\s;&|(])$/.test(out.slice(-1))) {
+      const nl = text.indexOf('\n', i)
+      out += '#'
+      i = nl < 0 ? text.length : nl
       continue
     }
-    if (c === '"') {
-      out += '"'
-      i++
-      while (i < text.length && text[i] !== '"') {
-        const kept = /^(?:\$\{[^}"]*\}|\$\w+)/.exec(text.slice(i))
-        if (kept) { out += kept[0]; i += kept[0].length; continue }
-        i += text[i] === '\\' ? 2 : 1
-      }
-      if (i < text.length) { out += '"'; i++ }
+    if (c === "'" || c === '"') {
+      const end = closingQuote(text, i, c === '"' || out.endsWith('$'))
+      if (end < 0) { out += text.slice(i); break }
+      const inner = text.slice(i + 1, end)
+      const seg = out.slice(Math.max(...[';', '&', '|', '\n', '('].map(s => out.lastIndexOf(s))) + 1)
+      if (CODE_ARG_CMD.test(seg)) out += c + stripQuotes(inner) + c
+      else if (c === '"' && /\$\(|`/.test(inner)) out += c + inner + c
+      else if (c === '"') out += c + (inner.match(/\$\{[^}]{0,100}\}|\$(?:\w+|[?#@!*$-])/g) ?? []).join('') + c
+      else out += c + c
+      i = end + 1
       continue
     }
     out += c
     i++
   }
   return out
+}
+
+/** 从 start 处的引号找到配对的结束引号；escapes = 里面的 \ 转义下一个字符（双引号、$'…'）。找不到返回 -1 */
+function closingQuote(text: string, start: number, escapes: boolean): number {
+  const q = text[start]
+  for (let j = start + 1; j < text.length; j++) {
+    if (text[j] === q) return j
+    if (escapes && text[j] === '\\') j++
+  }
+  return -1
 }
 
 /** 命中的第一条规则；没有就是 undefined。conditions 是会话开始时算出的前提。 */

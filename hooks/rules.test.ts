@@ -21,17 +21,33 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'git push origin main; git log | head'],
   [null, 'Bash', 'node hooks/block-git-push-pipe.mjs < x.json | cut -c1-90'],
   [null, 'PowerShell', 'git push origin main | Select-Object -Last 2'],
-  // #5：紧跟着的下一条命令用 ${PIPESTATUS[0]} 取了推送的退出码 → 放行；引号里的 git push 不是命令 → 放行
+  // #5 放行：管道后接的最后一条命令只报 ${PIPESTATUS[0]}；引号、注释里的 git push 不是命令
   [null, 'Bash', 'git push origin HEAD:main 2>&1 | tail -5; echo push_exit=${PIPESTATUS[0]}'],
   [null, 'Bash', 'git push origin HEAD 2>&1 | grep -v remote | tail -3; echo "push exit ${PIPESTATUS[0]}"'],
-  [null, 'Bash', 'git push origin HEAD | tail -1\n[ "${PIPESTATUS[0]}" -eq 0 ] && deploy'],
+  [null, 'Bash', 'git push origin HEAD |& tail -1\necho "$PIPESTATUS"\n'],
   [null, 'Bash', `ssh host 'ps aux | grep -E "receive-pack|git push|index-pack" | grep -v grep'`],
   [null, 'Bash', 'grep -nE "git push|tail" notes.md | head'],
+  [null, 'Bash', 'ls # 别写 git push origin x | tail'],
   [null, 'Bash', "cat > repro.mjs <<'EOF'\nconst c = 'git push origin HEAD | tail -1'\nEOF\nnode repro.mjs"],
+  // #5 仍拦：PIPESTATUS 之后还有命令、取错下标、隔了命令、在子 shell 外、|| 之后
   ['push-pipe', 'Bash', 'git push origin HEAD:main 2>&1 | tail -3 && deploy'],
   ['push-pipe', 'Bash', 'git push origin HEAD | tail -3; deploy; echo ${PIPESTATUS[0]}'],
   ['push-pipe', 'Bash', 'echo "${PIPESTATUS[0]}"; git push origin HEAD | tail -1'],
+  ['push-pipe', 'Bash', 'git push origin HEAD | tail -1; echo ${PIPESTATUS[0]}; git push backup HEAD'],
+  ['push-pipe', 'Bash', 'git push origin HEAD | tail -3 && echo ${PIPESTATUS[0]} && deploy'],
+  ['push-pipe', 'Bash', 'git push origin HEAD | tail -1\n[ "${PIPESTATUS[0]}" -eq 0 ] && deploy'],
+  ['push-pipe', 'Bash', 'git push origin HEAD | tail -1 && deploy # ${PIPESTATUS[0]}'],
+  ['push-pipe', 'Bash', 'git push origin HEAD 2>&1 | grep -q rejected || deploy; echo ${PIPESTATUS[0]}'],
+  ['push-pipe', 'Bash', 'git push origin HEAD | tail -1; echo ${PIPESTATUS[1]}'],
+  ['push-pipe', 'Bash', '(git push origin HEAD | tail -1); echo ${PIPESTATUS[0]}'],
+  // #5 仍拦：引号剥法不能放走真推送
   ['push-pipe', 'Bash', 'git commit -m "a | b; c" && git push origin HEAD | tail -1'],
+  ['push-pipe', 'Bash', 'out="$(git push origin HEAD 2>&1 | tail -3)" && deploy'],
+  ['push-pipe', 'Bash', "# don't forget\ngit push origin HEAD | tail -3 && deploy"],
+  ['push-pipe', 'Bash', "echo $'it\\'s' ; git push origin HEAD | tail -3 && deploy"],
+  ['push-pipe', 'Bash', "ssh host 'cd /srv/repo && git push origin main 2>&1 | tail -3 && ./deploy.sh'"],
+  ['push-pipe', 'Bash', 'bash -c "cd /srv/repo && git push origin main | tail -1 && deploy"'],
+  ['push-pipe', 'Bash', "echo 'open ; git push origin HEAD | tail -1"],
   // add-all
   ['add-all', 'Bash', 'git add -A'],
   ['add-all', 'Bash', 'git add .'],
@@ -67,6 +83,10 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'npx tsc --noEmit 2>&1 | head -20; echo "exit=${PIPESTATUS[0]}"'],
   [null, 'Bash', 'set -o pipefail; pytest | tail -5; echo $?'],
   [null, 'Bash', 'make || true; echo $?'],
+  [null, 'Bash', 'grep -cE "foo|bar" app.log; echo "exit=$?"'],
+  [null, 'Bash', `grep -E 'error|warn' build.log > out.txt; echo $?`],
+  [null, 'Bash', 'node -e "console.log(1|2)"; echo $?'],
+  ['exit-after-pipe', 'Bash', `grep -E 'a|b' x | wc -l; echo "exit=$?"`],
   // ps-text-write / ps-text-write-bash
   ['ps-text-write', 'PowerShell', '(Get-Content a.md -Raw) -replace "x","y" | Set-Content a.md -Encoding utf8'],
   ['ps-text-write', 'PowerShell', '"hi" | Out-File notes.txt'],
@@ -134,6 +154,8 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'if git pull -q --rebase origin main; then git push origin HEAD:main; fi'],
   [null, 'Bash', 'if git diff --quiet || false; then echo clean; fi'],
   [null, 'Bash', 'if echo "$out" | grep -q ok; then echo yes; fi'],
+  [null, 'Bash', 'if git grep -qE "foo|bar" -- src; then echo hit; fi'],
+  [null, 'Bash', `while git log --grep='a|b' -1 >/dev/null; do sleep 1; done`],
   // push-then-continue
   ['push-then-continue', 'Bash', 'git push -q origin HEAD:main; git push aliyun HEAD:main'],
   ['push-then-continue', 'Bash', 'git push origin HEAD:main; python scripts/claim.py done task-1'],
@@ -201,13 +223,19 @@ test('stripHeredocs：剥正文与结束标记，保留命令行；未结束的�
   expect(stripHeredocs('cat <<< "x"\nls')).toBe('cat <<< "x"\nls')
 })
 
-test('stripQuotes：清空引号内容、保留引号；双引号里的 ${…} / $name 保留；转义与未闭合', () => {
+test('stripQuotes：清空引号里的数据和注释；会执行的部分照留；未闭合原样保留', () => {
   expect(stripQuotes(`a 'x | y' b`)).toBe(`a '' b`)
-  expect(stripQuotes(`echo "exit=\${PIPESTATUS[0]} $x|y"`)).toBe(`echo "\${PIPESTATUS[0]}$x"`)
+  expect(stripQuotes(`echo "exit=\${PIPESTATUS[0]} $x|y $?"`)).toBe(`echo "\${PIPESTATUS[0]}$x$?"`)
   expect(stripQuotes(`echo "a \\" | b" | c`)).toBe(`echo "" | c`)
   expect(stripQuotes(`echo \\" | b`)).toBe(`echo \\" | b`)
   expect(stripQuotes(`echo "it's" 'a"b' | c`)).toBe(`echo "" '' | c`)
-  expect(stripQuotes(`echo 'open | x`)).toBe(`echo '`)
+  expect(stripQuotes(`echo $'it\\'s' | c`)).toBe(`echo $'' | c`)
+  expect(stripQuotes(`echo 'open | x`)).toBe(`echo 'open | x`)
+  expect(stripQuotes(`ls # don't | x\necho 'a|b'`)).toBe(`ls #\necho ''`)
+  expect(stripQuotes(`echo \${#a} 'x'`)).toBe(`echo \${#a} ''`)
+  expect(stripQuotes(`x="$(a | b)" y="c|d"`)).toBe(`x="$(a | b)" y=""`)
+  expect(stripQuotes(`ssh h 'a | grep "x|y"' | z 'q'`)).toBe(`ssh h 'a | grep ""' | z ''`)
+  expect(stripQuotes(`docker exec c sh -c "a | b 'p|q'"`)).toBe(`docker exec c sh -c "a | b ''"`)
 })
 
 // 测试环境没有 fs / env：用内存里的替身，验证 logDenial 对 $.fs / $.env 的用法
