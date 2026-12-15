@@ -8,7 +8,7 @@
 
 | id | 拦什么 |
 |---|---|
-| push-pipe | `git push` 后接管道（吞掉退出码，推送失败后续命令照跑）；带 `set -o pipefail`、或管道后紧跟的命令用了 `${PIPESTATUS[0]}` 放行；引号里的 `git push`（如 grep 模式）不算 |
+| push-pipe | `git push` 后接管道（吞掉退出码，推送失败后续命令照跑）；带 `set -o pipefail` 放行；管道后用 `;` 接的最后一条命令只报 `${PIPESTATUS[0]}` 也放行；引号里的 `git push`（如 grep 模式）不算 |
 | add-all | `git add -A` / `git add .` / `--all` |
 | no-verify | `--no-verify` 跳过 git 钩子 |
 | checkout-dir | 对目录做 `git checkout` / `git restore`（`.`、以 `/` 结尾的路径） |
@@ -36,7 +36,7 @@
 
 拒绝信息形如 `dev-guard [add-all]：…`，按 id 在规则表里查出处。
 
-匹配前先剥掉 heredoc 正文（`<<'EOF'` 到结束标记之间），写进文档、提交说明的字样不会误拦；规则字段 `scope: 'full'` 表示这条本来就要看正文（heredoc-backslash、heredoc-too-long、py-stdin-cjk、closing-keyword-negated），默认只看命令；`scope: 'unquoted'` 再清空引号里的内容（push-pipe）。
+匹配前先剥掉 heredoc 正文（`<<'EOF'` 到结束标记之间），写进文档、提交说明的字样不会误拦；规则字段 `scope: 'full'` 表示这条本来就要看正文（heredoc-backslash、heredoc-too-long、py-stdin-cjk、closing-keyword-negated），默认只看命令；`scope: 'unquoted'` 再清空引号里的数据和注释，ssh / `bash -c` / `eval` 的引号参数和 `"$(…)"` 照留（push-pipe、exit-after-pipe、if-cond-pipe）。
 
 ## 拒绝日志
 
