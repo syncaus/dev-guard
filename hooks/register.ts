@@ -1,6 +1,23 @@
-import type { Register } from 'claude-code'
+import type { EngineInterface, Register } from 'claude-code'
 import { check, type Condition } from './rules'
 import { logDenial } from './denylog'
+
+/**
+ * 实测 py-stdin-cjk 的前提（#9）：python 起一个子 python，经标准输入喂它一段 UTF-8 编码、含中文的脚本，
+ * 看子进程是否按 UTF-8 解码（len('中') == 1）。解成别的字退出 3，解码失败报 SyntaxError / UnicodeDecodeError，都算「不是 UTF-8」，
+ * 外层统一退出 3。python 跑不起来等其他情况一律不算（宁可漏拦，不误拦）。外层脚本本身只有 ASCII，不受代码页影响。
+ */
+const PY_STDIN_PROBE = [
+  'import subprocess, sys',
+  "src = \"import sys\\nsys.exit(0 if len('\\u4e2d') == 1 else 3)\\n\".encode('utf-8')",
+  "r = subprocess.run([sys.executable, '-'], input=src, capture_output=True)",
+  "sys.exit(3 if r.returncode == 3 or b'SyntaxError' in r.stderr or b'UnicodeDecodeError' in r.stderr else 0)",
+].join('\n')
+
+async function pyStdinNotUtf8($: Pick<EngineInterface, 'process'>): Promise<boolean> {
+  const r = await $.process.run(['python', '-c', PY_STDIN_PROBE], { timeoutMs: 10000 })
+  return r.exitCode === 3
+}
 
 export const register: Register = on => {
   // 会话开始时算好的前提（重载时 session.start 会再跑一次）
@@ -15,6 +32,7 @@ export const register: Register = on => {
         const r = await $.process.run(['where', 'python'], { timeoutMs: 5000 })
         const first = r.stdout.split(/\r?\n/)[0] ?? ''
         if (r.exitCode === 0 && /\\WindowsApps\\/i.test(first)) conditions.add('python-is-store-stub')
+        else if (r.exitCode === 0 && await pyStdinNotUtf8($)) conditions.add('py-stdin-not-utf8')
       }
     } catch {
       // 查不到就不启用依赖它的规则（宁可漏拦，不误拦）

@@ -13,7 +13,7 @@
 //   origin   出处：哪条规则、哪次事故（日期）
 
 export type Tool = 'Bash' | 'PowerShell'
-export type Condition = 'python-is-store-stub' | 'windows'
+export type Condition = 'python-is-store-stub' | 'windows' | 'py-stdin-not-utf8'
 
 export type Rule = {
   id: string
@@ -95,7 +95,8 @@ export const RULES: readonly Rule[] = [
     tools: ['Bash'],
     scope: 'unquoted', // grep -cE "foo|bar" x; echo $? 里的 | 是数据（#5）
     // 管道后的扫描遇下一个单独的 | 就停（从最后一个 | 起匹配即可），否则几千段的管道会从每个 | 各扫一遍到结尾
-    match: new RegExp(String.raw`(?<!\|)\|(?!\|)(?:[^;&|\n]|\|\||>&|&>)*(?:;|&&)\s*echo\b[^;&\n]*\$\?`),
+    // 只拦管道最后一段是过滤命令（tail / head / grep / wc …）的：最后一段就是要看退出码的命令时（printf x | sh hook.sh > log; echo $?），$? 正是它的，放行
+    match: new RegExp(String.raw`(?<!\|)\|(?!\|)\s*(?:head|tail|grep|egrep|fgrep|rg|sed|awk|cut|sort|uniq|wc|tee|tr|cat|less|more|jq|column|nl|fold|rev)\b(?:[^;&|\n]|\|\||>&|&>)*(?:;|&&)\s*echo\b[^;&\n]*\$\?`),
     unless: /set\s+-o\s+pipefail/,
     message: '管道后面 echo $? 拿到的是最后一段（tail / head / grep）的退出码，恒为 0，不是前面命令的。要退出码就别接管道：cmd > 日志文件 2>&1; echo "exit=$?"，再读日志；非要管道就用 ${PIPESTATUS[0]} 或开头加 set -o pipefail;。',
     origin: '个人记忆「管道吞掉退出码」：2026-08-13 三处门禁报 exit=0 实为没测到；2026-08-27 tsc | head 读成 0，真值 2，假绿混到生产',
@@ -247,11 +248,13 @@ export const RULES: readonly Rule[] = [
     id: 'py-stdin-cjk',
     scope: 'full',
     tools: ['Bash'],
-    when: 'windows',
-    match: new RegExp(String.raw`(?:^|[\s;&|(/\\])(?:python3?|py)(?:\.exe)?\s+(?:-\S+\s+)*-\s*<<[\s\S]*[一-鿿]`),
+    // 前提由 register.ts 在会话开始时实测：把含中文的脚本经标准输入喂给 python，解出来不是 UTF-8 才启用（#9：Python 3.12/3.14 实测按 UTF-8 解码，不启用）
+    when: 'py-stdin-not-utf8',
+    // 中文须在 python heredoc 的正文里（到结束标记行为止），后面别的 heredoc、git commit -m 里的中文不算（#9）
+    match: new RegExp(String.raw`(?:^|[\s;&|(/\\])(?:python3?|py)(?:\.exe)?\s+(?:-\S+\s+)*-\s*<<-?[ \t]*['"]?([A-Za-z_]\w*)(?!\w)['"]?[^\n]*\n(?:(?!^\t*\1\r?$)[\s\S])*?[一-鿿]`, 'm'),
     unless: /PYTHONUTF8=1|PYTHONIOENCODING=utf-?8|-X\s*utf8/i,
-    message: 'Windows 上 python 从标准输入（python - <<EOF）读脚本按系统代码页（GBK）解码，heredoc 里的中文锚点会变成乱码、替换命中 0 次且不报错。前面加 PYTHONUTF8=1，或把脚本写成 .py 文件再执行；改含中文的源码优先用 Edit 工具。',
-    origin: '一条长任务链的踩坑记录（2026-12-10）：heredoc 喂 python 改中文文件，锚点全部失配',
+    message: '这台机器上 python 从标准输入（python - <<EOF）读脚本不按 UTF-8 解码（会话开始时实测过），heredoc 里的中文锚点会变成乱码、替换命中 0 次且不报错。前面加 PYTHONUTF8=1，或把脚本写成 .py 文件再执行；改含中文的源码优先用 Edit 工具。',
+    origin: '一条长任务链的踩坑记录（2026-12-10）：heredoc 喂 python 改中文文件，锚点全部失配；2026-12-20 #9 改为实测前提并只看 python heredoc 正文（此前一批长任务里 65 次拦截在实测按 UTF-8 解码的机器上都不必要）',
   },
   {
     id: 'git-ssh-command-empty',
@@ -259,6 +262,15 @@ export const RULES: readonly Rule[] = [
     match: /(?:^|[\s;&|(])GIT_SSH_COMMAND=(?:""|'')?(?=\s|$)/,
     message: 'GIT_SSH_COMMAND= 后面是空值（空白或直接接命令）：git 会把空串当成要执行的 ssh 程序，报 cannot spawn : No such file or directory，pull / push 一个都不执行，而后面的命令照常往下走。要用就写完整值（GIT_SSH_COMMAND="ssh -i key" git ...），不用就整个去掉。',
     origin: '2026-12-13 复盘 P19：后台命令 GIT_SSH_COMMAND= git pull ... && git push ... 报 cannot spawn，推送没发生，随后另一条命令照样释放了任务认领',
+  },
+  {
+    id: 'read-credential-file',
+    tools: ['Bash', 'PowerShell'],
+    // 读出内容的命令 + 凭证样的文件：名字含 password / aksk / secret / credential 的文本类文件，或私钥、证书文件。
+    // 源码（password.service.ts）不算；ssh -i key.pem 这类按路径引用不算（不是读出内容的命令）
+    match: new RegExp(String.raw`${AT}(?:cat|type|head|tail|less|more|bat|strings|xxd|od|base64|Get-Content|gc)(?:\.exe)?\s${ARGS}?(?:[^\s'";&|]*(?:password|passwd|aksk|secret|credential)[^\s'";&|/\\]*\.(?:txt|json|csv|ini|cfg|conf|env|ya?ml)\b|[^\s'";&|]*\.(?:pem|key|pfx|p12)\b|\bid_(?:rsa|ecdsa|ed25519)\b(?!\.pub))`, 'i'),
+    message: '这是凭证文件（口令、AK/SK、私钥）：只按路径引用（ssh -i <路径>、由程序自己读），不要把内容读进对话。读出来的内容会留在会话记录和日志里。确实需要其中的值，请需求方本人提供或在终端里用 ! 自己执行。',
+    origin: '2026-12-20 复盘：一条长任务链为登录演示账号读了桌面上的口令文件，随后用拿到的口令作废了 7 个演示后台账号的动态码；规则本是「凭证只按路径引用」',
   },
 ]
 

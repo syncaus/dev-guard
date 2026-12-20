@@ -14,7 +14,7 @@
 | checkout-dir | 对目录做 `git checkout` / `git restore`（`.`、以 `/` 结尾的路径） |
 | rerun-full | `gh run rerun` 不带 `--failed` / `--job`（整轮重跑浪费 CI 额度） |
 | bare-python | Windows 上 `python` 是应用商店占位程序时，Git Bash 里裸用 `python` |
-| exit-after-pipe | `cmd \| tail; echo $?`（拿到的是 tail 的退出码）；用 `${PIPESTATUS[0]}` 或 pipefail 放行 |
+| exit-after-pipe | `cmd \| tail; echo $?`（拿到的是 tail 的退出码）；用 `${PIPESTATUS[0]}` 或 pipefail 放行；管道最后一段不是过滤命令（`printf x \| sh hook.sh; echo $?`）也放行 |
 | ps-text-write / ps-text-write-bash | 用 `Set-Content` / `Add-Content` / `Out-File` 写文件（中文 UTF-8 文件会被写坏） |
 | psql-c-cjk | Windows 上本机 `psql -c` 带中文（写进库的是 `?`）；psql 在 `ssh "…"` 的引号参数里（远端执行）放行 |
 | heredoc-backslash | Windows Git Bash 里不带引号的 heredoc（`<<EOF`）正文含 `\\`（被压成 `\`）；`<<'EOF'` 经实测不改写，放行 |
@@ -31,8 +31,9 @@
 | dq-backtick | `node -e "…"` / `python -c "…"` / `git commit -m "…"` 的双引号里有反引号（被当命令替换） |
 | quotepath-pipe | `git diff --name-only` 等交给 `while read` / `xargs` 不关 `core.quotepath`（中文路径被转义） |
 | msys-ref-path | Windows Git Bash 里 `git show origin/main:路径` 不带 `MSYS_NO_PATHCONV=1` |
-| py-stdin-cjk | Windows 上 `python - <<EOF` 的脚本含中文（按 GBK 解码，锚点失配） |
+| py-stdin-cjk | `python - <<EOF` 的正文含中文，且会话开始时实测本机 python 从标准输入读脚本不按 UTF-8 解码（锚点失配）；实测按 UTF-8 解码的机器不启用 |
 | git-ssh-command-empty | `GIT_SSH_COMMAND=` 空赋值（git 报 `cannot spawn`，pull / push 不执行） |
+| read-credential-file | 用 cat / head / Get-Content 等读出口令、AK/SK、私钥文件的内容（只按路径引用，`ssh -i key.pem` 不拦） |
 
 拒绝信息形如 `dev-guard [add-all]：…`，按 id 在规则表里查出处。
 
