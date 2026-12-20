@@ -5,6 +5,7 @@ import { formatDenial, logDenial } from './denylog'
 const NONE = new Set<Condition>()
 const STUB = new Set<Condition>(['python-is-store-stub'])
 const WIN = new Set<Condition>(['windows'])
+const GBK = new Set<Condition>(['windows', 'py-stdin-not-utf8'])
 const LONG = 'x'.repeat(8000)
 
 // [规则 id 或 null（放行）, 工具, 命令, 前提]
@@ -97,6 +98,10 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', `grep -E 'error|warn' build.log > out.txt; echo $?`],
   [null, 'Bash', 'node -e "console.log(1|2)"; echo $?'],
   ['exit-after-pipe', 'Bash', `grep -E 'a|b' x | wc -l; echo "exit=$?"`],
+  ['exit-after-pipe', 'Bash', 'node check.mjs 2>&1 | grep -v WARN | tail -3; echo rc=$?'],
+  // 管道最后一段就是要看退出码的命令：$? 是它的，放行
+  [null, 'Bash', "printf 'refs/heads/main a\\n' | sh .githooks/pre-push > hook.log 2>&1; echo hook_exit=$?"],
+  [null, 'Bash', 'cat input.json | node scripts/apply.mjs; echo "exit=$?"'],
   // ps-text-write / ps-text-write-bash
   ['ps-text-write', 'PowerShell', '(Get-Content a.md -Raw) -replace "x","y" | Set-Content a.md -Encoding utf8'],
   ['ps-text-write', 'PowerShell', '"hi" | Out-File notes.txt'],
@@ -215,11 +220,28 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'export MSYS_NO_PATHCONV=1; git show origin/main:docs/a.md', WIN],
   [null, 'Bash', 'git show HEAD:docs/a.md', WIN],
   [null, 'Bash', 'git show origin/main:.relay/sets/a.json', NONE],
-  // py-stdin-cjk（只在 Windows）
-  ['py-stdin-cjk', 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\ns = open('a.md', encoding='utf-8').read()\nprint('锚点' in s)\nEOF", WIN],
-  [null, 'Bash', "PYTHONUTF8=1 backend/venv/Scripts/python.exe - <<'EOF'\nprint('锚点')\nEOF", WIN],
-  [null, 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\nprint('anchor')\nEOF", WIN],
+  // py-stdin-cjk（只在实测 python 标准输入不按 UTF-8 解码的机器上）
+  ['py-stdin-cjk', 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\ns = open('a.md', encoding='utf-8').read()\nprint('锚点' in s)\nEOF", GBK],
+  ['py-stdin-cjk', 'Bash', "cd x && python - <<-PY\n\ts = '锚点'\n\tPY", GBK],
+  [null, 'Bash', "PYTHONUTF8=1 backend/venv/Scripts/python.exe - <<'EOF'\nprint('锚点')\nEOF", GBK],
+  [null, 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\nprint('anchor')\nEOF", GBK],
+  // #9：中文在 python heredoc 之后（别的 heredoc、commit 说明）不算
+  [null, 'Bash', "python - <<'PY'\nprint(1)\nPY\ncat >> notes.md <<'EOF'\n中文\nEOF", GBK],
+  [null, 'Bash', "python - <<'PY'\nprint(1)\nPY\ngit commit -m \"修复\"", GBK],
+  // 前提不成立（实测按 UTF-8 解码，或不在 Windows）不拦
+  [null, 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\nprint('锚点')\nEOF", WIN],
   [null, 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\nprint('锚点')\nEOF", NONE],
+  // read-credential-file
+  ['read-credential-file', 'Bash', 'cat C:/Users/me/Desktop/demo-password.txt'],
+  ['read-credential-file', 'Bash', 'head -3 ~/Desktop/prod-aksk.txt'],
+  ['read-credential-file', 'Bash', 'cat ~/.ssh/id_ed25519'],
+  ['read-credential-file', 'Bash', 'cd x && cat deploy/server.pem | head'],
+  ['read-credential-file', 'PowerShell', 'Get-Content "$env:USERPROFILE\\Desktop\\db-secret.json"'],
+  [null, 'Bash', 'ssh -i C:/Users/me/Desktop/server.pem root@host uptime'],
+  [null, 'Bash', 'cat src/modules/iam/password.service.ts'],
+  [null, 'Bash', 'cat ~/.ssh/id_ed25519.pub'],
+  [null, 'Bash', 'grep -n secret config/app.ts'],
+  [null, 'Bash', 'cat docs/password-policy.md'],
 ]
 
 test('规则表：该拦的拦、不该拦的放', () => {
