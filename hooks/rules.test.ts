@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { check, RULES, stripHeredocs, stripQuotes, type Condition } from './rules'
+import { check, hitContext, RULES, stripHeredocs, stripQuotes, type Condition } from './rules'
 import { formatDenial, logDenial } from './denylog'
 
 const NONE = new Set<Condition>()
@@ -69,6 +69,12 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'git commit -m "不再允许 --no-verify"'],
   [null, 'PowerShell', "git commit -m '不再允许 --no-verify'"],
   [null, 'Bash', 'git commit -m "说明 --no-verify 不许用"'.replace(' --no-verify', '')],
+  // #8：--no-verify-xxx 是别的参数；后面紧跟 ) 或引号的仍是 --no-verify
+  [null, 'Bash', 'git push --no-verify-placeholder origin main'],
+  [null, 'Bash', 'git commit -m x --no-verify-ok'],
+  ['no-verify', 'Bash', '(git push --no-verify)'],
+  ['no-verify', 'Bash', "ssh host 'git push --no-verify'"],
+  ['no-verify', 'Bash', 'git push --no-verify; ls'],
   // checkout-dir
   ['checkout-dir', 'Bash', 'git checkout -- .'],
   ['checkout-dir', 'Bash', 'git checkout -- apps/web/'],
@@ -231,6 +237,18 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   // 前提不成立（实测按 UTF-8 解码，或不在 Windows）不拦
   [null, 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\nprint('锚点')\nEOF", WIN],
   [null, 'Bash', "backend/venv/Scripts/python.exe - <<'EOF'\nprint('锚点')\nEOF", NONE],
+  // mklink-relative（#4）
+  ['mklink-relative', 'Bash', String.raw`cmd //c "mklink /J wt\web\node_modules ..\..\src\node_modules"`],
+  ['mklink-relative', 'Bash', String.raw`cd x && cmd.exe //c 'mklink /j C:\wt\nm src\nm'`],
+  ['mklink-relative', 'Bash', String.raw`cmd //c "mklink /J \"C:\my wt\nm\" \"..\src nm\""`],
+  ['mklink-relative', 'Bash', String.raw`cmd //c mklink //J 'C:\wt\nm' '..\nm'`],
+  ['mklink-relative', 'PowerShell', String.raw`cmd /c mklink /J "C:\wt\nm" "..\src\nm"`],
+  [null, 'Bash', String.raw`cmd //c "mklink /J C:\wt\nm D:\src\nm"`],
+  [null, 'Bash', String.raw`cmd //c "mklink /J wt\nm D:\src\nm"`],
+  [null, 'Bash', String.raw`cmd //c "mklink /J \"C:\my wt\nm\" \"D:\src nm\""`],
+  [null, 'PowerShell', 'cmd /c mklink /J "$wt\\nm" "$src\\nm"'],
+  [null, 'Bash', String.raw`cmd //c "mklink /D C:\wt\nm ..\src\nm"`],
+  [null, 'Bash', String.raw`git commit -m "说明 mklink /J a ..\b 的坑"`],
   // read-credential-file
   ['read-credential-file', 'Bash', 'cat C:/Users/me/Desktop/demo-password.txt'],
   ['read-credential-file', 'Bash', 'head -3 ~/Desktop/prod-aksk.txt'],
@@ -286,24 +304,44 @@ function fakeIo(files: Map<string, string>, env: Record<string, string>, failWri
   } as unknown as Parameters<typeof logDenial>[0]
 }
 
-test('拒绝日志：一行 = 时间、规则 id、命令前 200 字；追加不覆盖；写失败不抛', async () => {
-  const line = formatDenial('add-all', 'git add -A\n' + 'x'.repeat(300), new Date('2026-12-14T00:00:00Z'))
-  const [t, id, cmd] = line.trimEnd().split('\t')
+test('hitContext：命中处前后各 80 字，取规则实际匹配的文本；命中段过长时留头尾', () => {
+  const ctx = (tool: string, command: string, conds = NONE) => hitContext(check(tool, command, conds)!, command)
+  // 命中在 200 字之后（#7）
+  const far = ctx('Bash', `echo ${'a'.repeat(300)}; git checkout -- docs/x/; echo ${'b'.repeat(300)}`)
+  expect(far).toContain('git checkout -- docs/x/')
+  expect(far.startsWith('a'.repeat(70))).toBe(true)
+  expect(far.endsWith('b'.repeat(70))).toBe(true)
+  expect(far.length).toBeLessThan(200)
+  // heredoc 正文、引号里的数据不在匹配文本里
+  expect(ctx('Bash', "cat <<'EOF'\nbody\nEOF\ngit add -A")).toBe("cat <<'EOF'\ngit add -A")
+  expect(ctx('Bash', 'git commit -m "secret" --no-verify')).toBe('git commit -m "" --no-verify')
+  // 命中段很长：头尾都在
+  const long = ctx('Bash', `git push ${'c'.repeat(3000)} | tail`)
+  expect(long.startsWith('git push c')).toBe(true)
+  expect(long.endsWith('| tail')).toBe(true)
+  expect(long.length).toBeLessThan(500)
+})
+
+test('拒绝日志：一行 = 时间、规则 id、命令前 200 字、命中片段；追加不覆盖；写失败不抛', async () => {
+  const line = formatDenial('add-all', 'git add -A\n' + 'x'.repeat(300), 'git add\t-A\nls', new Date('2026-12-14T00:00:00Z'))
+  const [t, id, cmd, hit, ...rest] = line.trimEnd().split('\t')
   expect(t).toBe('2026-12-14T00:00:00.000Z')
   expect(id).toBe('add-all')
   expect(cmd!.length).toBe(200)
   expect(cmd!.startsWith('git add -A x')).toBe(true)
+  expect(hit).toBe('git add -A ls') // 制表符、换行换成空格，不破坏分栏
+  expect(rest).toEqual([])
 
   const files = new Map<string, string>()
   const io = fakeIo(files, { USERPROFILE: 'C:\\Users\\u\\' })
-  await logDenial(io, 'add-all', 'git add -A')
-  await logDenial(io, 'rerun-full', 'gh run rerun 1')
+  await logDenial(io, 'add-all', 'git add -A', 'git add -A')
+  await logDenial(io, 'rerun-full', 'gh run rerun 1', 'gh run rerun 1')
   expect([...files.keys()]).toEqual(['C:\\Users\\u/.dev-guard/denials.log'])
   const lines = [...files.values()][0]!.trimEnd().split('\n')
   expect(lines.map(l => l.split('\t')[1])).toEqual(['add-all', 'rerun-full'])
 
-  await logDenial(fakeIo(new Map(), { HOME: '/h' }, true), 'x', 'y') // 写失败：不抛
-  await logDenial(fakeIo(new Map(), {}), 'x', 'y') // 没有用户目录：不写、不抛
+  await logDenial(fakeIo(new Map(), { HOME: '/h' }, true), 'x', 'y', 'y') // 写失败：不抛
+  await logDenial(fakeIo(new Map(), {}), 'x', 'y', 'y') // 没有用户目录：不写、不抛
 })
 
 test('每条规则都至少有一个该拦的例子（新规则不能没测试就进表）', () => {

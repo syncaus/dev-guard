@@ -10,7 +10,7 @@
 |---|---|
 | push-pipe | `git push` 后接管道（吞掉退出码，推送失败后续命令照跑）；带 `set -o pipefail` 放行；管道后用 `;` 接的最后一条命令只报 `${PIPESTATUS[0]}` 也放行；引号里的 `git push`（如 grep 模式）不算 |
 | add-all | `git add -A` / `git add .` / `--all` |
-| no-verify | `--no-verify` 跳过 git 钩子 |
+| no-verify | `--no-verify` 跳过 git 钩子（`--no-verify-xxx` 这类别的参数不算） |
 | checkout-dir | 对目录做 `git checkout` / `git restore`（`.`、以 `/` 结尾的路径） |
 | rerun-full | `gh run rerun` 不带 `--failed` / `--job`（整轮重跑浪费 CI 额度） |
 | bare-python | Windows 上 `python` 是应用商店占位程序时，Git Bash 里裸用 `python` |
@@ -33,6 +33,7 @@
 | msys-ref-path | Windows Git Bash 里 `git show origin/main:路径` 不带 `MSYS_NO_PATHCONV=1` |
 | py-stdin-cjk | `python - <<EOF` 的正文含中文，且会话开始时实测本机 python 从标准输入读脚本不按 UTF-8 解码（锚点失配）；实测按 UTF-8 解码的机器不启用 |
 | git-ssh-command-empty | `GIT_SSH_COMMAND=` 空赋值（git 报 `cannot spawn`，pull / push 不执行） |
+| mklink-relative | `cmd /c "mklink /J …"` 的目标写相对路径（按当前目录解析，写错也报成功，建出坏链接）；链接用相对路径、`/D` 不拦 |
 | read-credential-file | 用 cat / head / Get-Content 等读出口令、AK/SK、私钥文件的内容（只按路径引用，`ssh -i key.pem` 不拦） |
 
 拒绝信息形如 `dev-guard [add-all]：…`，按 id 在规则表里查出处。
@@ -41,7 +42,7 @@
 
 ## 拒绝日志
 
-每次拒绝往 `~/.dev-guard/denials.log`（Windows 为 `%USERPROFILE%\.dev-guard\denials.log`）追加一行：`时间(ISO)<TAB>规则 id<TAB>命令前 200 字`，用来复盘各规则拦了多少次。写失败不影响拦截；文件不会自动清理。
+每次拒绝往 `~/.dev-guard/denials.log`（Windows 为 `%USERPROFILE%\.dev-guard\denials.log`）追加一行：`时间(ISO)<TAB>规则 id<TAB>命令前 200 字<TAB>命中片段`（命中处前后各约 80 字，0.4.3 起才有这一栏），用来复盘各规则拦了多少次。写失败不影响拦截；文件不会自动清理。
 
 ## 安装
 

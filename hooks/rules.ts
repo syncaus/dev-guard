@@ -62,7 +62,7 @@ export const RULES: readonly Rule[] = [
     id: 'no-verify',
     tools: ['Bash', 'PowerShell'],
     scope: 'unquoted', // git commit -m "不再允许 --no-verify" 里的是说明文字
-    match: new RegExp(String.raw`${GIT}(?:commit|push|merge|rebase|am|cherry-pick)\b${ARGS}\s--no-verify\b`),
+    match: new RegExp(String.raw`${GIT}(?:commit|push|merge|rebase|am|cherry-pick)\b${ARGS}\s--no-verify(?![\w-])`), // --no-verify-xxx 是别的参数（#8）；后面是 ) 或引号的仍拦
     message: '不要用 --no-verify 跳过钩子。钩子拦下就修掉它报的问题；修不掉就停下来说明原因。',
     origin: '个人全局规则第 10 节；2026-10-04 用 --no-verify 绕过 pre-push 门禁的违规',
   },
@@ -264,6 +264,15 @@ export const RULES: readonly Rule[] = [
     origin: '2026-12-13 复盘 P19：后台命令 GIT_SSH_COMMAND= git pull ... && git push ... 报 cannot spawn，推送没发生，随后另一条命令照样释放了任务认领',
   },
   {
+    id: 'mklink-relative',
+    tools: ['Bash', 'PowerShell'],
+    // mklink 是 cmd 内建命令，只看 cmd /c 里的（提交说明里的字样不算）。只拦 /J 且目标是相对路径的：
+    // 2026-12-22 实测，链接写相对路径没问题；/D 的相对目标本来就按链接所在目录解析，是正常用法。目标以变量开头的看不出，放行
+    match: new RegExp(String.raw`${AT}cmd(?:\.exe)?\s+(?:/{1,2}\w+\s+)*?/{1,2}c\s[^\n]*?\bmklink\s+/{1,2}J\s+(?:\\?"[^"\n]*"|'[^'\n]*'|[^\s"'&|;]+)\s+(?:\\?"|')?(?![A-Za-z]:)[\w.]`, 'i'),
+    message: 'mklink /J 的目标写了相对路径：它按 cmd 的当前目录解析，不是按链接所在目录；写错了照样报成功，建出的是坏链接，后面才报找不到模块。目标写带盘符的绝对路径（C:\\...）。',
+    origin: '#4：2026-12-14 复盘，worktree 复用另一个 worktree 的依赖时建出坏链接，测试报找不到模块；2026-12-22 实测确认目标按当前目录解析、返回码 0',
+  },
+  {
     id: 'read-credential-file',
     tools: ['Bash', 'PowerShell'],
     // 读出内容的命令 + 凭证样的文件：名字含 password / aksk / secret / credential 的文本类文件，或私钥、证书文件。
@@ -379,4 +388,18 @@ export function check(tool: string, command: string, conditions: ReadonlySet<Con
     const text = r.scope === 'full' ? command : r.scope === 'unquoted' ? (unquoted ??= stripQuotes(bare)) : bare
     return r.match.test(text) && !(r.unless?.test(text) ?? false)
   })
+}
+
+/**
+ * 规则命中的片段，给拒绝日志用（#7）：命中处前后各 80 字；命中段超过 240 字时只留头尾各 120 字。
+ * 取的是规则实际匹配的文本，所以 heredoc 正文、引号里的数据按规则的 scope 可能已被剥掉。
+ */
+export function hitContext(rule: Rule, command: string): string {
+  const bare = stripHeredocs(command)
+  const text = rule.scope === 'full' ? command : rule.scope === 'unquoted' ? stripQuotes(bare) : bare
+  const m = rule.match.exec(text)
+  if (!m) return ''
+  const end = m.index + m[0].length
+  const hit = m[0].length > 240 ? `${m[0].slice(0, 120)} … ${m[0].slice(-120)}` : m[0]
+  return text.slice(Math.max(0, m.index - 80), m.index) + hit + text.slice(end, end + 80)
 }
