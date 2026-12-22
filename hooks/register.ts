@@ -20,6 +20,13 @@ async function pyStdinNotUtf8($: Pick<EngineInterface, 'process'>): Promise<bool
   return r.exitCode === 3
 }
 
+/** 后台执行时加上「在接力链项目里」这个前提：.relay 可能在会话中途才建，所以现查；查不到当作不是 */
+async function conditionsFor($: Pick<EngineInterface, 'fs' | 'session'>, e: { run_in_background?: boolean }, base: ReadonlySet<Condition>): Promise<ReadonlySet<Condition>> {
+  if (e.run_in_background !== true) return base
+  const isRelay = await $.session.cwd().then(cwd => $.fs.exists(`${cwd}/.relay`)).catch(() => false)
+  return isRelay ? new Set([...base, 'relay' as const]) : base
+}
+
 /** 规则表放行之后再查：worktree 里指向外面的 junction（要读磁盘，见 worktree-link.ts） */
 async function denyWorktreeJunction($: EngineInterface, command: string): Promise<{ deny: string } | undefined> {
   const hit = await findWorktreeJunction($, command, await $.session.cwd())
@@ -34,6 +41,7 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     const result = await next(e)
+    if (!e.isInteractive) conditions.add('unattended')
     try {
       const { platform } = await $.session.info()
       if (platform === 'windows') {
@@ -51,14 +59,14 @@ export const register: Register = on => {
 
   // 规则自身出错时放行（.catch 交给 next），不挡正常工作
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
-    const rule = check('Bash', e.command, conditions)
+    const rule = check('Bash', e.command, await conditionsFor($, e, conditions), { background: e.run_in_background === true, timeout: e.timeout })
     if (!rule) return await denyWorktreeJunction($, e.command) ?? next(e)
     await logDenial($, rule.id, e.command, hitContext(rule, e.command))
     return { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` }
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'PowerShell' }, async ($, e, next) => {
-    const rule = check('PowerShell', e.command, conditions)
+    const rule = check('PowerShell', e.command, await conditionsFor($, e, conditions), { background: e.run_in_background === true, timeout: e.timeout })
     if (!rule) return await denyWorktreeJunction($, e.command) ?? next(e)
     await logDenial($, rule.id, e.command, hitContext(rule, e.command))
     return { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` }
