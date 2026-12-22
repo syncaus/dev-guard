@@ -45,7 +45,7 @@
 
 ## 拒绝日志
 
-每次拒绝往 `~/.dev-guard/denials.log`（Windows 为 `%USERPROFILE%\.dev-guard\denials.log`）追加一行：`时间(ISO)<TAB>规则 id<TAB>命令前 200 字<TAB>命中片段`（命中处前后各约 80 字，0.4.3 起才有这一栏），用来复盘各规则拦了多少次。写失败不影响拦截；文件不会自动清理。
+每次拒绝往 `~/.dev-guard/denials.log`（Windows 为 `%USERPROFILE%\.dev-guard\denials.log`）追加一行：`时间(ISO)<TAB>规则 id<TAB>命令前 200 字<TAB>命中片段`（命中处前后各约 80 字，0.4.3 起才有这一栏），用来复盘各规则拦了多少次。写失败不影响拦截；多个会话同时写时按版本重试，不互相覆盖；文件不会自动清理。
 
 ## 安装
 

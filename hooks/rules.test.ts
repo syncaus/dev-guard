@@ -353,11 +353,20 @@ test('stripQuotes：清空引号里的数据和注释；会执行的部分照留
 })
 
 // 测试环境没有 fs / env：用内存里的替身，验证 logDenial 对 $.fs / $.env 的用法
-function fakeIo(files: Map<string, string>, env: Record<string, string>, failWrite = false) {
+// 文件版本 = 内容长度（日志只会变长）；带 ifVersion 的写只在版本没变时生效。beforeWrite 模拟别的会话抢在写之前插进来
+function fakeIo(files: Map<string, string>, env: Record<string, string>, failWrite = false, beforeWrite = () => {}) {
+  const version = (p: string) => files.get(p)?.length ?? 0
   return {
     fs: {
+      stat: async (p: string) => { if (!files.has(p)) throw new Error('ENOENT'); return { version: version(p) } },
       read: async (p: string) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p)! },
-      write: async (p: string, d: string) => { if (failWrite) throw new Error('EACCES'); files.set(p, d) },
+      write: async (p: string, d: string, o?: { ifVersion: number }) => {
+        if (failWrite) throw new Error('EACCES')
+        beforeWrite()
+        if (o && o.ifVersion !== version(p)) return { isSet: false, version: version(p) }
+        files.set(p, d)
+        return { isSet: true, version: version(p) }
+      },
     },
     env: { get: async (n: string) => env[n] },
   } as unknown as Parameters<typeof logDenial>[0]
@@ -401,6 +410,21 @@ test('拒绝日志：一行 = 时间、规则 id、命令前 200 字、命中片
 
   await logDenial(fakeIo(new Map(), { HOME: '/h' }, true), 'x', 'y', 'y') // 写失败：不抛
   await logDenial(fakeIo(new Map(), {}), 'x', 'y', 'y') // 没有用户目录：不写、不抛
+})
+
+test('拒绝日志：写之前别的会话插进来的行不丢（#11）；一直抢不到就放弃，不覆盖别人的', async () => {
+  const P = '/h/.dev-guard/denials.log'
+  const ids = (files: Map<string, string>) => (files.get(P) ?? '').trimEnd().split('\n').map(l => l.split('\t')[1])
+  for (const start of ['', 't\told\tc\th\n']) { // 文件还不存在、已存在
+    const files = new Map<string, string>(start ? [[P, start]] : [])
+    let left = 2
+    const io = fakeIo(files, { HOME: '/h' }, false, () => { if (left-- > 0) files.set(P, (files.get(P) ?? '') + `t\tother${left}\tc\th\n`) })
+    await logDenial(io, 'mine', 'cmd', 'cmd')
+    expect(ids(files)).toEqual([...(start ? ['old'] : []), 'other1', 'other0', 'mine'])
+  }
+  const busy = new Map<string, string>()
+  await logDenial(fakeIo(busy, { HOME: '/h' }, false, () => { busy.set(P, (busy.get(P) ?? '') + 't\tother\tc\th\n') }), 'mine', 'cmd', 'cmd')
+  expect(new Set(ids(busy))).toEqual(new Set(['other']))
 })
 
 test('每条规则都至少有一个该拦的例子（新规则不能没测试就进表）', () => {
