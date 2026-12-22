@@ -262,6 +262,65 @@ const CASES: Array<[string | null, 'Bash' | 'PowerShell', string, Set<Condition>
   [null, 'Bash', 'cat docs/password-policy.md'],
 ]
 
+const RELAY = new Set<Condition>(['relay'])
+const UNATT = new Set<Condition>(['unattended'])
+
+// 看 run_in_background / timeout 的规则（#4）：[规则 id 或 null, 命令, 前提, timeout]，都按后台执行判
+const BG_CASES: Array<[string | null, string, Set<Condition>?, number?]> = [
+  // bg-full-test：只在接力链项目里
+  ['bg-full-test', 'npx vitest run --maxWorkers=1', RELAY],
+  ['bg-full-test', 'cd apps/web && pnpm exec vitest run > /tmp/t.log 2>&1', RELAY],
+  ['bg-full-test', 'pnpm test', RELAY],
+  ['bg-full-test', 'CI=1 pnpm --filter web test 2>&1 | tail -5', RELAY],
+  ['bg-full-test', 'npm run test -- --silent; echo done', RELAY],
+  ['bg-full-test', 'backend/venv/Scripts/python.exe -m pytest -q', RELAY],
+  ['bg-full-test', '.venv/bin/pytest', RELAY, 3600000],
+  ['bg-full-test', 'bash -c "pytest -x"', RELAY],
+  [null, 'npx vitest run --maxWorkers=1'],
+  [null, 'npx vitest run src/a.test.ts', RELAY],
+  [null, 'npx vitest run --shard=1/4', RELAY],
+  [null, 'pytest tests/test_a.py -q', RELAY],
+  [null, 'pytest -k login', RELAY],
+  [null, 'pip install pytest', RELAY],
+  [null, 'pnpm add -D jest', RELAY],
+  [null, 'pnpm test:unit', RELAY],
+  [null, 'git commit -m "后台别跑 pnpm test"', RELAY],
+  // bg-server-no-timeout
+  ['bg-server-no-timeout', 'pnpm dev', UNATT],
+  ['bg-server-no-timeout', 'cd apps/web && PORT=3001 npm run dev -- --port 3001 > dev.log 2>&1', UNATT],
+  ['bg-server-no-timeout', 'pnpm --filter web dev:e2e', UNATT],
+  ['bg-server-no-timeout', 'pnpm --filter=web -r dev', UNATT],
+  ['bg-server-no-timeout', 'npm start', UNATT],
+  ['bg-server-no-timeout', 'npx vite --host', UNATT],
+  ['bg-server-no-timeout', 'npx vite preview', UNATT],
+  ['bg-server-no-timeout', 'npx next dev', UNATT],
+  ['bg-server-no-timeout', 'node scripts/e2e-stack.mjs --keep', UNATT],
+  ['bg-server-no-timeout', 'node dist/server.js', UNATT],
+  ['bg-server-no-timeout', 'backend/venv/Scripts/python.exe -m uvicorn app:app --port 8000', UNATT],
+  ['bg-server-no-timeout', 'python -m http.server 8080', UNATT],
+  [null, 'pnpm dev', UNATT, 7200000],
+  [null, 'pnpm dev'], // 交互会话的后台任务没有时限,
+  [null, 'npx vite build', UNATT],
+  [null, 'npx vitest run src/a.test.ts'],
+  [null, 'pnpm build', UNATT],
+  [null, 'node scripts/server-check.test.mjs', UNATT],
+  [null, 'node --test hooks/server.test.js', UNATT],
+  [null, 'npm install vite', UNATT],
+  [null, 'tail -f dev-server.log', UNATT],
+  [null, 'git commit -m "pnpm dev 要设 timeout"', UNATT],
+]
+
+test('后台规则：看 run_in_background、timeout 和是否接力链；前台一律不拦', () => {
+  const wrong: string[] = []
+  for (const [want, command, conds, timeout] of BG_CASES) {
+    const got = check('Bash', command, conds ?? NONE, { background: true, timeout })?.id ?? null
+    if (got !== want) wrong.push(`应 ${want} 实 ${got}：${command}`)
+    const fg = check('Bash', command, conds ?? NONE, { background: false, timeout })?.id ?? null
+    if (fg !== null) wrong.push(`前台不该拦 ${fg}：${command}`)
+  }
+  expect(wrong).toEqual([])
+})
+
 test('规则表：该拦的拦、不该拦的放', () => {
   for (const [want, tool, command, conds] of CASES) {
     expect([command, check(tool, command, conds ?? NONE)?.id ?? null]).toEqual([command, want])
@@ -294,11 +353,20 @@ test('stripQuotes：清空引号里的数据和注释；会执行的部分照留
 })
 
 // 测试环境没有 fs / env：用内存里的替身，验证 logDenial 对 $.fs / $.env 的用法
-function fakeIo(files: Map<string, string>, env: Record<string, string>, failWrite = false) {
+// 文件版本 = 内容长度（日志只会变长）；带 ifVersion 的写只在版本没变时生效。beforeWrite 模拟别的会话抢在写之前插进来
+function fakeIo(files: Map<string, string>, env: Record<string, string>, failWrite = false, beforeWrite = () => {}) {
+  const version = (p: string) => files.get(p)?.length ?? 0
   return {
     fs: {
+      stat: async (p: string) => { if (!files.has(p)) throw new Error('ENOENT'); return { version: version(p) } },
       read: async (p: string) => { if (!files.has(p)) throw new Error('ENOENT'); return files.get(p)! },
-      write: async (p: string, d: string) => { if (failWrite) throw new Error('EACCES'); files.set(p, d) },
+      write: async (p: string, d: string, o?: { ifVersion: number }) => {
+        if (failWrite) throw new Error('EACCES')
+        beforeWrite()
+        if (o && o.ifVersion !== version(p)) return { isSet: false, version: version(p) }
+        files.set(p, d)
+        return { isSet: true, version: version(p) }
+      },
     },
     env: { get: async (n: string) => env[n] },
   } as unknown as Parameters<typeof logDenial>[0]
@@ -344,12 +412,31 @@ test('拒绝日志：一行 = 时间、规则 id、命令前 200 字、命中片
   await logDenial(fakeIo(new Map(), {}), 'x', 'y', 'y') // 没有用户目录：不写、不抛
 })
 
+test('拒绝日志：写之前别的会话插进来的行不丢（#11）；一直抢不到就放弃，不覆盖别人的', async () => {
+  const P = '/h/.dev-guard/denials.log'
+  const ids = (files: Map<string, string>) => (files.get(P) ?? '').trimEnd().split('\n').map(l => l.split('\t')[1])
+  for (const start of ['', 't\told\tc\th\n']) { // 文件还不存在、已存在
+    const files = new Map<string, string>(start ? [[P, start]] : [])
+    let left = 2
+    const io = fakeIo(files, { HOME: '/h' }, false, () => { if (left-- > 0) files.set(P, (files.get(P) ?? '') + `t\tother${left}\tc\th\n`) })
+    await logDenial(io, 'mine', 'cmd', 'cmd')
+    expect(ids(files)).toEqual([...(start ? ['old'] : []), 'other1', 'other0', 'mine'])
+  }
+  const busy = new Map<string, string>()
+  await logDenial(fakeIo(busy, { HOME: '/h' }, false, () => { busy.set(P, (busy.get(P) ?? '') + 't\tother\tc\th\n') }), 'mine', 'cmd', 'cmd')
+  expect(new Set(ids(busy))).toEqual(new Set(['other']))
+})
+
 test('每条规则都至少有一个该拦的例子（新规则不能没测试就进表）', () => {
-  const covered = new Set(CASES.map(c => c[0]).filter(Boolean))
+  const covered = new Set([...CASES, ...BG_CASES].map(c => c[0]).filter(Boolean))
   expect(RULES.filter(r => !covered.has(r.id)).map(r => r.id)).toEqual([])
 })
 
 test('经引擎调用：命中规则的命令被拒，拒绝信息带规则 id；其余照常执行', async ($, on) => {
+  let relay = false
+  on('session.cwd', () => ({ value: 'D:\\r' }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('fs.exists', (_, e) => ({ value: relay && (e as { path: string }).path.replaceAll('\\', '/').toLowerCase() === 'd:/r/.relay' }) as never)
   const ran: string[] = []
   on('tool.call', { tool: 'Bash' }, (_, e) => {
     ran.push(e.command)
@@ -358,5 +445,13 @@ test('经引擎调用：命中规则的命令被拒，拒绝信息带规则 id�
   const denied = await $.tool.call({ tool: 'Bash', command: 'git add -A' })
   expect(String(denied.deny)).toContain('[add-all]')
   await $.tool.call({ tool: 'Bash', command: 'git status' })
-  expect(ran).toEqual(['git status'])
+  // 后台规则：run_in_background、timeout 从工具输入取，接力链按当前目录下有没有 .relay 判
+  await $.session.start({ cwd: 'D:\\r', surface: null, isInteractive: false })
+  expect(String((await $.tool.call({ tool: 'Bash', command: 'pnpm dev', run_in_background: true })).deny)).toContain('[bg-server-no-timeout]')
+  await $.tool.call({ tool: 'Bash', command: 'pnpm dev', run_in_background: true, timeout: 7200000 })
+  await $.tool.call({ tool: 'Bash', command: 'pnpm test', run_in_background: true })
+  relay = true
+  expect(String((await $.tool.call({ tool: 'Bash', command: 'pnpm test', run_in_background: true })).deny)).toContain('[bg-full-test]')
+  await $.tool.call({ tool: 'Bash', command: 'pnpm test' })
+  expect(ran).toEqual(['git status', 'pnpm dev', 'pnpm test', 'pnpm test'])
 })

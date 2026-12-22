@@ -2,7 +2,8 @@
 // 字段：
 //   id       稳定名，拒绝信息里带出，便于在 README 里查
 //   tools    对哪个命令工具生效（Bash / PowerShell）
-//   when     可选的前提，由 register.ts 在会话开始时算好（如 'python-is-store-stub'）
+//   when     可选的前提，由 register.ts 在会话开始时算好（如 'python-is-store-stub'）；'relay' = 当前目录下有 .relay（接力链项目），后台执行时现查；'unattended' = 无人值守的会话（-p、SDK、后台会话）
+//   background 只在工具以 run_in_background 执行时生效：'any' = 不管 timeout，'no-timeout' = 没设 timeout 才算
 //   scope    match / unless 作用于哪段文本：'command'（默认）= 剥掉 heredoc 正文后的命令；'full' = 含 heredoc 正文的全文。
 //            只有本来就要看 heredoc 正文的规则才写 'full'，其余一律看命令，免得写进文档的字样误拦；
 //            'unquoted' = 在 'command' 的基础上再清空引号里的数据和注释（见 stripQuotes），给「引号里的 | ; 只是参数」会误拦的规则用。
@@ -13,12 +14,15 @@
 //   origin   出处：哪条规则、哪次事故（日期）
 
 export type Tool = 'Bash' | 'PowerShell'
-export type Condition = 'python-is-store-stub' | 'windows' | 'py-stdin-not-utf8'
+export type Condition = 'python-is-store-stub' | 'windows' | 'py-stdin-not-utf8' | 'relay' | 'unattended'
+/** 工具输入里除命令文本之外、规则要看的部分 */
+export type Call = { background: boolean; timeout?: number }
 
 export type Rule = {
   id: string
   tools: readonly Tool[]
   when?: Condition
+  background?: 'any' | 'no-timeout'
   scope?: 'command' | 'full' | 'unquoted'
   match: RegExp
   unless?: RegExp
@@ -37,6 +41,12 @@ const ARGS = String.raw`(?:[^;&|\n]|>&|&>)*`
 const PIPE_REST = String.raw`&?(?:\|&|\|(?!\|)|>&|&>|[^;&|\n)])*`
 /** 推送退出码：${PIPESTATUS[0]}、${PIPESTATUS}、$PIPESTATUS（[1] 起是后面各段的，不算） */
 const PIPESTATUS0 = String.raw`\$(?:PIPESTATUS\b(?!\[)|\{PIPESTATUS(?:\[0\])?\})`
+/** 一条命令开头的位置，跳过环境变量赋值、npx / pnpm exec / python -m 这类外壳和程序所在目录（pip install pytest 里的 pytest 不算） */
+// 带值选项只认「空格接值」且值不以 - 开头，--filter=x 走后一支：同一段文本只有一种匹配法，免得回溯指数级变慢
+const PM = String.raw`(?:pnpm|npm|yarn|bun)(?:\s+(?:--filter|-C) (?!-)\S+|\s+-\S+)*\s+`
+const CMD = String.raw`(?:^|[;&|(\n"'])[ \t]*(?:\w+=\S*\s+)*(?:(?:npx|bunx|uvx|${PM}(?:exec|dlx|x)|(?:uv|poetry)\s+run|[^\s;&|"']*python3?(?:\.exe)?\s+-m|timeout\s+\S+|time|nohup)\s+(?:-\S+\s+)*)*(?:[^\s;&|"']*[/\\])?`
+/** 一条命令到此结束（后面只剩重定向、分隔符或引号） */
+const END = String.raw`(?=\s*(?:$|[;&|)"'\n]|\d?>))`
 
 export const RULES: readonly Rule[] = [
   {
@@ -273,6 +283,28 @@ export const RULES: readonly Rule[] = [
     origin: '#4：2026-12-14 复盘，worktree 复用另一个 worktree 的依赖时建出坏链接，测试报找不到模块；2026-12-22 实测确认目标按当前目录解析、返回码 0',
   },
   {
+    id: 'bg-full-test',
+    tools: ['Bash', 'PowerShell'],
+    when: 'relay', // 普通会话里后台跑测试是正常用法，只在接力链项目里拦：交接时会话进程结束，后台任务跟着停
+    background: 'any',
+    scope: 'unquoted', // git commit -m "后台别跑 pnpm test" 里的是说明文字
+    // 只认后面全是选项的（没有文件、没有 -k / -t 的值）：带了位置参数就当作指定了范围，放行
+    match: new RegExp(String.raw`${CMD}(?:vitest\s+run|jest|py\.?test|${PM}(?:run\s+)?test(?![\w:-]))(?:\s+-\S*)*${END}`),
+    unless: /--shard\b/,
+    message: '接力链里不要后台跑全量测试：会话一交接，进程结束，后台任务跟着被停，没有任何结果。改成前台分片跑（vitest run --shard=1/4，或分批写明测试文件），或推任务分支交给 CI。',
+    origin: '#4：2026-12-14 接力链复盘，后台跑 30 分钟以上的 vitest 全量，交接时被停，结果全无',
+  },
+  {
+    id: 'bg-server-no-timeout',
+    tools: ['Bash', 'PowerShell'],
+    when: 'unattended', // 官方文档 tools-reference「Time limit for background commands」：只有无人值守的会话有后台时限（默认 30 分钟，timeout 可调到 2 小时），本地交互会话没有
+    background: 'no-timeout',
+    scope: 'unquoted',
+    match: new RegExp(String.raw`${CMD}(?:${PM}(?:run\s+)?(?:dev|start|serve|preview)(?![\w-])|vite(?:\s+(?:dev|serve|preview))?(?:(?=\s+-)|${END})|next\s+(?:dev|start)\b|webpack\s+serve\b|flask\s+run\b|(?:nodemon|uvicorn|gunicorn|http-server|http\.server)(?![\w.-])|node(?:\s+-\S+)*\s+[^\s;&|"']*(?:server|stack)\.[cm]?[jt]s\b)`),
+    message: '后台起常驻服务没设 timeout：无人值守的会话里，后台命令到默认时限（30 分钟）就被停掉，依赖它的走查、e2e 中途作废。给这次工具调用显式设 timeout（毫秒，默认最长 7200000 即 2 小时），按预计要用多久来定。',
+    origin: '#4 的补充：三个后台服务启动约 30 分钟后被停，依赖它们的走查作废',
+  },
+  {
     id: 'read-credential-file',
     tools: ['Bash', 'PowerShell'],
     // 读出内容的命令 + 凭证样的文件：名字含 password / aksk / secret / credential 的文本类文件，或私钥、证书文件。
@@ -378,13 +410,15 @@ function closingQuote(text: string, start: number, escapes: boolean): number {
   return -1
 }
 
-/** 命中的第一条规则；没有就是 undefined。conditions 是会话开始时算出的前提。 */
-export function check(tool: string, command: string, conditions: ReadonlySet<Condition>): Rule | undefined {
+/** 命中的第一条规则；没有就是 undefined。conditions 是 register.ts 算出的前提，call 是这次工具调用的后台执行和 timeout。 */
+export function check(tool: string, command: string, conditions: ReadonlySet<Condition>, call: Call = { background: false }): Rule | undefined {
   const bare = stripHeredocs(command)
   let unquoted: string | undefined
   return RULES.find(r => {
     if (!(r.tools as readonly string[]).includes(tool)) return false
     if (r.when !== undefined && !conditions.has(r.when)) return false
+    if (r.background !== undefined && !call.background) return false
+    if (r.background === 'no-timeout' && call.timeout !== undefined) return false
     const text = r.scope === 'full' ? command : r.scope === 'unquoted' ? (unquoted ??= stripQuotes(bare)) : bare
     return r.match.test(text) && !(r.unless?.test(text) ?? false)
   })

@@ -35,15 +35,17 @@
 | git-ssh-command-empty | `GIT_SSH_COMMAND=` 空赋值（git 报 `cannot spawn`，pull / push 不执行） |
 | mklink-relative | `cmd /c "mklink /J …"` 的目标写相对路径（按当前目录解析，写错也报成功，建出坏链接）；链接用相对路径、`/D` 不拦 |
 | worktree-junction | 在 git worktree 里建指向外面的 junction（`mklink /J`、`New-Item -ItemType Junction`）：`git worktree remove` 会顺着它把目标目录里的文件删光 |
+| bg-full-test | 接力链项目（当前目录下有 `.relay`）里用 `run_in_background` 跑不带文件、不分片的全量测试（会话交接时被停，没有结果） |
+| bg-server-no-timeout | 无人值守的会话（`-p`、SDK、后台会话）里用 `run_in_background` 起常驻服务（`pnpm dev`、`vite`、`uvicorn`、`node …server.js` 等）却没设 `timeout`（默认 30 分钟被停；本地交互会话没有这个时限，不拦） |
 | read-credential-file | 用 cat / head / Get-Content 等读出口令、AK/SK、私钥文件的内容（只按路径引用，`ssh -i key.pem` 不拦） |
 
 拒绝信息形如 `dev-guard [add-all]：…`，按 id 在规则表里查出处。
 
-匹配前先剥掉 heredoc 正文（`<<'EOF'` 到结束标记之间），写进文档、提交说明的字样不会误拦；规则字段 `scope: 'full'` 表示这条本来就要看正文（heredoc-backslash、heredoc-too-long、py-stdin-cjk、closing-keyword-negated），默认只看命令；`scope: 'unquoted'` 再清空引号里的数据和注释，ssh / `bash -c` / `eval` 的引号参数和 `"$(…)"` 照留（push-pipe、exit-after-pipe、if-cond-pipe、no-verify、rerun-full、docker-exec-no-i、rebase-then-push、push-then-continue、reset-hard-undo）。提交说明、SQL、grep 模式里的字样因此不会误拦；要看引号里数据的规则（psql-c-cjk、dq-backtick、git-ssh-command-empty 等）仍看原文。
+匹配前先剥掉 heredoc 正文（`<<'EOF'` 到结束标记之间），写进文档、提交说明的字样不会误拦；规则字段 `scope: 'full'` 表示这条本来就要看正文（heredoc-backslash、heredoc-too-long、py-stdin-cjk、closing-keyword-negated），默认只看命令；`scope: 'unquoted'` 再清空引号里的数据和注释，ssh / `bash -c` / `eval` 的引号参数和 `"$(…)"` 照留（push-pipe、exit-after-pipe、if-cond-pipe、no-verify、rerun-full、docker-exec-no-i、rebase-then-push、push-then-continue、reset-hard-undo、bg-full-test、bg-server-no-timeout）。提交说明、SQL、grep 模式里的字样因此不会误拦；要看引号里数据的规则（psql-c-cjk、dq-backtick、git-ssh-command-empty 等）仍看原文。
 
 ## 拒绝日志
 
-每次拒绝往 `~/.dev-guard/denials.log`（Windows 为 `%USERPROFILE%\.dev-guard\denials.log`）追加一行：`时间(ISO)<TAB>规则 id<TAB>命令前 200 字<TAB>命中片段`（命中处前后各约 80 字，0.4.3 起才有这一栏），用来复盘各规则拦了多少次。写失败不影响拦截；文件不会自动清理。
+每次拒绝往 `~/.dev-guard/denials.log`（Windows 为 `%USERPROFILE%\.dev-guard\denials.log`）追加一行：`时间(ISO)<TAB>规则 id<TAB>命令前 200 字<TAB>命中片段`（命中处前后各约 80 字，0.4.3 起才有这一栏），用来复盘各规则拦了多少次。写失败不影响拦截；多个会话同时写时按版本重试，不互相覆盖；文件不会自动清理。
 
 ## 安装
 
