@@ -1,5 +1,5 @@
 import type { EngineInterface, Register } from 'claude-code'
-import { check, type Condition } from './rules'
+import { check, hitContext, type Condition } from './rules'
 import { logDenial } from './denylog'
 
 /**
@@ -44,14 +44,14 @@ export const register: Register = on => {
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const rule = check('Bash', e.command, conditions)
     if (!rule) return next(e)
-    await logDenial($, rule.id, e.command)
+    await logDenial($, rule.id, e.command, hitContext(rule, e.command))
     return { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` }
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'PowerShell' }, async ($, e, next) => {
     const rule = check('PowerShell', e.command, conditions)
     if (!rule) return next(e)
-    await logDenial($, rule.id, e.command)
+    await logDenial($, rule.id, e.command, hitContext(rule, e.command))
     return { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` }
   }).catch(($, e, next) => next(e))
 }
