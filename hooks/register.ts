@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 import { check, hitContext, type Condition } from './rules'
 import { logDenial } from './denylog'
+import { findWorktreeJunction, WORKTREE_LINK } from './worktree-link'
 
 /**
  * 实测 py-stdin-cjk 的前提（#9）：python 起一个子 python，经标准输入喂它一段 UTF-8 编码、含中文的脚本，
@@ -17,6 +18,14 @@ const PY_STDIN_PROBE = [
 async function pyStdinNotUtf8($: Pick<EngineInterface, 'process'>): Promise<boolean> {
   const r = await $.process.run(['python', '-c', PY_STDIN_PROBE], { timeoutMs: 10000 })
   return r.exitCode === 3
+}
+
+/** 规则表放行之后再查：worktree 里指向外面的 junction（要读磁盘，见 worktree-link.ts） */
+async function denyWorktreeJunction($: EngineInterface, command: string): Promise<{ deny: string } | undefined> {
+  const hit = await findWorktreeJunction($, command, await $.session.cwd())
+  if (hit === undefined) return undefined
+  await logDenial($, WORKTREE_LINK.id, command, hit)
+  return { deny: `${$.plugin.name} [${WORKTREE_LINK.id}]：${WORKTREE_LINK.message}` }
 }
 
 export const register: Register = on => {
@@ -43,14 +52,14 @@ export const register: Register = on => {
   // 规则自身出错时放行（.catch 交给 next），不挡正常工作
   on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
     const rule = check('Bash', e.command, conditions)
-    if (!rule) return next(e)
+    if (!rule) return await denyWorktreeJunction($, e.command) ?? next(e)
     await logDenial($, rule.id, e.command, hitContext(rule, e.command))
     return { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` }
   }).catch(($, e, next) => next(e))
 
   on('tool.call', { tool: 'PowerShell' }, async ($, e, next) => {
     const rule = check('PowerShell', e.command, conditions)
-    if (!rule) return next(e)
+    if (!rule) return await denyWorktreeJunction($, e.command) ?? next(e)
     await logDenial($, rule.id, e.command, hitContext(rule, e.command))
     return { deny: `${$.plugin.name} [${rule.id}]：${rule.message}` }
   }).catch(($, e, next) => next(e))
