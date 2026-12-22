@@ -4,7 +4,7 @@
 
 ## 规则
 
-规则表在 `hooks/rules.ts`，每条都带出处（哪条规则、哪次事故）。当前包含：
+规则表在 `hooks/rules.ts`，每条都带出处（哪条规则、哪次事故）；worktree-junction 要查磁盘上的 `.git`，单独在 `hooks/worktree-link.ts`。当前包含：
 
 | id | 拦什么 |
 |---|---|
@@ -34,6 +34,7 @@
 | py-stdin-cjk | `python - <<EOF` 的正文含中文，且会话开始时实测本机 python 从标准输入读脚本不按 UTF-8 解码（锚点失配）；实测按 UTF-8 解码的机器不启用 |
 | git-ssh-command-empty | `GIT_SSH_COMMAND=` 空赋值（git 报 `cannot spawn`，pull / push 不执行） |
 | mklink-relative | `cmd /c "mklink /J …"` 的目标写相对路径（按当前目录解析，写错也报成功，建出坏链接）；链接用相对路径、`/D` 不拦 |
+| worktree-junction | 在 git worktree 里建指向外面的 junction（`mklink /J`、`New-Item -ItemType Junction`）：`git worktree remove` 会顺着它把目标目录里的文件删光 |
 | read-credential-file | 用 cat / head / Get-Content 等读出口令、AK/SK、私钥文件的内容（只按路径引用，`ssh -i key.pem` 不拦） |
 
 拒绝信息形如 `dev-guard [add-all]：…`，按 id 在规则表里查出处。
@@ -61,7 +62,7 @@
 ## 开发
 
 ```
-claude plugin test .       # 跑 hooks/rules.test.ts
+claude plugin test .       # 跑 hooks/*.test.ts
 claude plugin validate .
 ```
 
